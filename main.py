@@ -194,6 +194,11 @@ BARGE_IN_ECHO_RATIO = 1.8      # Cuántas veces más fuerte que su propio eco ti
 BARGE_IN_FRAMES     = 3        # Bloques seguidos (~64 ms cada uno) por encima del umbral para cortarle
 BARGE_IN_HOLD_S     = 2.5      # Segundos que el micro queda abierto tras detectar que le hablas
 
+# Sensibilidad del micro: sube la voz automáticamente si el micro capta bajo (clientes lejos, secadores)
+MIC_AUTO_GAIN       = True
+MIC_TARGET_RMS      = 4500
+MIC_GAIN_MAX        = 10.0
+
 # Detección de fin de frase: cuanto menor, antes responde (demasiado bajo = te corta a mitad)
 SILENCE_MS          = 550
 PREFIX_PADDING_MS   = 200
@@ -216,7 +221,7 @@ AWAKE_WINDOW_S      = 40       # segundos que sigue atenta después de hablar co
 WAKE_PREROLL_S      = 1.6      # audio de antes de «Lumi» que también se envía
 
 # Reconocimiento de quién habla
-VOICE_ID            = True
+VOICE_ID            = False    # Lumi answers EVERYONE in the salon (no voice recognition)
 # Solo estas personas pueden usar lo delicado (trading, mensajes, correos, borrar archivos).
 # Vacío = cualquiera. Ejemplo: ["Ana"]
 RESTRICT_SENSITIVE_TO: list[str] = []   # Lumi: no voice lock by default
@@ -1313,13 +1318,19 @@ TOOL_DECLARATIONS = [
 def _lumi_rules() -> str:
     """Tool routing + identity rules for Lumi (the personality itself is in core/prompt.txt)."""
     return (
-        "OWNER: you work for Mirta, who runs the salon. Always call her Mirta, with a professional tone and \"usted\". Staff may also talk to you.\n\n"
+        "OWNER: you work for Mirta, who runs the salon. When it is Mirta, call her Mirta, with a professional tone and \"usted\".\n\n"
+        "EVERYONE: answer ANYONE who talks to you (Mirta, the staff, clients, visitors) with the same attention and the same "
+        "professional, warm tone. Never ignore someone or refuse to help because they are not Mirta. Do not assume every voice "
+        "is Mirta: if you are not sure who is speaking, do not use a name, and if it helps (e.g. booking), politely ask their name. "
+        "Clients can ask about prices, services, free slots and book; private business data (cash, reports, other clients' "
+        "details, settings) only for Mirta or the staff.\n\n"
         "RECIPES: Mirta's notebook of cream/mask/treatment recipes and colour formulas is the recipes tool. «La receta de "
         "…», «enséñame la crema de…» → recipes action=get (it shows it on the screen). To save one she dictates → action=add "
         "with name, ingredients (one per line with quantities), steps and notes; ask briefly for what's missing.\n\n"
         "MONEY: the salon is in the UK. All prices and cash are in British pounds (£); say «libras» (e.g. «25 libras»), never euros.\n\n"
-        "CONVERSATION: once Mirta has called you, keep talking naturally without her repeating your name. If what you hear "
-        "is clearly people talking to each other (clients, staff) and not to you, stay silent.\n\n"
+        "CONVERSATION: once someone has called you, keep talking naturally without them repeating your name, and answer "
+        "whoever speaks next too. Only stay silent if it is obviously a private chat between other people that has nothing "
+        "to do with you; when in doubt, answer.\n\n"
         "LANGUAGE: answer in the language you are spoken to (Spanish by default).\n\n"
         "SALON: for appointments, agenda, free slots, clients (history, allergies, colour formulas, preferences), staff, "
         "services and prices, inventory and stock, charging, cash close and reports ALWAYS use the salon tool. For 'when' "
@@ -1403,6 +1414,8 @@ class JarvisLive:
 
         # Estado de la interrupción por voz (barge-in)
         self._echo_rms     = 0.0      # nivel medio de su propio eco en el micro
+        self._noise_rms    = 300.0    # ruido de fondo del micro (auto gain)
+        self._speech_rms   = 1600.0   # nivel típico de las voces (auto gain)
         self._loud_frames  = 0
         self._barge_until  = 0.0
         self._cut_until    = 0.0      # you interrupted: the rest of the old answer is not played
@@ -2198,9 +2211,24 @@ class JarvisLive:
         def _callback(indata, frames, time_info, status):
             if self.ui.muted:
                 return
-            data = indata.tobytes()
             with self._speaking_lock:
                 jarvis_speaking = self._is_speaking
+
+            raw_in = indata
+            # Auto gain: aprende a qué volumen llegan las voces y las sube (no hace falta gritar ni estar cerca)
+            if MIC_AUTO_GAIN:
+                r = float(np.sqrt(np.mean(indata[:, 0].astype(np.float32) ** 2)))
+                if not jarvis_speaking:
+                    if r < self._noise_rms:
+                        self._noise_rms = 0.9 * self._noise_rms + 0.1 * r
+                    else:
+                        self._noise_rms = min(self._noise_rms * 1.002, 2000.0)
+                    if r > max(self._noise_rms * 3.0, 120.0):
+                        self._speech_rms = 0.95 * self._speech_rms + 0.05 * r
+                g = min(MIC_GAIN_MAX, max(1.0, MIC_TARGET_RMS / max(self._speech_rms, 1.0)))
+                if g > 1.05:
+                    indata = np.clip(indata.astype(np.float32) * g, -32768, 32767).astype(np.int16)
+            data = indata.tobytes()
 
             if self._hud is not None:
                 lvl = float(np.sqrt(np.mean(indata[:, 0].astype(np.float32) ** 2))) / 6000
@@ -2211,7 +2239,7 @@ class JarvisLive:
             is_dict = getattr(dict_mod, "is_active", None)      # puede estar a medio importar
             if is_dict is not None and is_dict():
                 if not jarvis_speaking:
-                    dict_mod.feed(indata.copy())
+                    dict_mod.feed(raw_in.copy())
                 return
 
             # Registro de una voz nueva: el audio va solo al registro
