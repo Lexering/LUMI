@@ -541,6 +541,88 @@ def inventory_text(query: str = "") -> str:
         for r in rows[:40])
 
 
+USE_REASONS = ("uso", "servicio", "venta")
+
+
+def stock_overview() -> list[dict]:
+    """Every active product with what's left, how fast it's used (last 30 days) and how long it will last."""
+    since = (datetime.now() - timedelta(days=30)).isoformat(timespec="seconds")
+    used = {r["product_id"]: -r["u"] for r in q(
+        "SELECT product_id, SUM(qty) u FROM stock_moves WHERE qty<0 AND ts>=? AND reason IN (%s) GROUP BY product_id"
+        % ",".join("?" * len(USE_REASONS)), (since, *USE_REASONS))}
+    last_in = {r["product_id"]: r["ts"] for r in q(
+        "SELECT product_id, MAX(ts) ts FROM stock_moves WHERE qty>0 AND reason IN ('entrada','pedido','alta') GROUP BY product_id")}
+    rows = q("""SELECT p.*, s.name supplier FROM products p LEFT JOIN suppliers s ON s.id=p.supplier_id
+                WHERE p.active=1 ORDER BY p.category, p.brand, p.name""")
+    out = []
+    for r in rows:
+        st, mn = float(r["stock"] or 0), float(r["min_stock"] or 0)
+        u30 = float(used.get(r["id"], 0) or 0)
+        per_day = u30 / 30.0
+        days = (st / per_day) if per_day > 0 and st > 0 else None
+        status = "out" if st <= 0 else ("low" if st <= mn else "ok")
+        full = max(mn * 2, st, 1.0)
+        out.append({**r, "status": status, "used30": round(u30, 2), "days_left": round(days) if days is not None else None,
+                    "pct": round(min(1.0, st / full), 3), "need": max(mn * 2 - st, 1) if status != "ok" else 0,
+                    "last_in": (last_in.get(r["id"]) or "")[:10]})
+    return out
+
+
+def _pname(r) -> str:
+    return f"{r.get('brand') or ''} {r['name']}".strip()
+
+
+def stock_text(view: str = "all", query: str = "") -> str:
+    """Spoken/text summary: what we have, what's missing, what's left of a product."""
+    rows = stock_overview()
+    if query:
+        rows = [r for r in rows if _score(query, f"{r['brand']} {r['name']} {r['category']}") >= 20]
+        if not rows:
+            return f"No encuentro «{query}» en el inventario."
+        lines = []
+        for r in rows[:6]:
+            t = f"{_pname(r)}: quedan {r['stock']:g} {r['unit']}"
+            if r["status"] == "out":
+                t += " (AGOTADO)"
+            elif r["status"] == "low":
+                t += f" (por debajo del mínimo de {r['min_stock']:g})"
+            if r["used30"]:
+                t += f"; se gastan unos {r['used30']:g} al mes"
+                if r["days_left"] is not None:
+                    t += f", da para unos {r['days_left']} días"
+            lines.append(t + ".")
+        return "\n".join(lines)
+    if not rows:
+        return "El inventario está vacío."
+    have = [r for r in rows if r["status"] == "ok"]
+    low = [r for r in rows if r["status"] == "low"]
+    out = [r for r in rows if r["status"] == "out"]
+    if view in ("have", "tenemos"):
+        if not have and not low:
+            return "Ahora mismo no hay nada en stock."
+        return f"Tenemos {len(have) + len(low)} producto(s) en stock:\n" + "\n".join(
+            f"- {_pname(r)}: {r['stock']:g} {r['unit']}" + (" (bajo)" if r["status"] == "low" else "") for r in (have + low)[:40])
+    if view in ("missing", "falta", "low"):
+        if not low and not out:
+            return "No falta nada: todo está por encima del mínimo."
+        txt = []
+        if out:
+            txt.append(f"Agotados ({len(out)}): " + ", ".join(_pname(r) for r in out[:20]) + ".")
+        if low:
+            txt.append(f"Bajo mínimo ({len(low)}): " + ", ".join(f"{_pname(r)} (quedan {r['stock']:g})" for r in low[:20]) + ".")
+        return "\n".join(txt) + "\n" + order_list()
+    if view in ("out", "agotado"):
+        return ("Agotados: " + ", ".join(_pname(r) for r in out) + ".") if out else "No hay nada agotado."
+    value = sum(float(r["stock"] or 0) * float(r["cost"] or 0) for r in rows)
+    return (f"{len(rows)} productos: {len(have)} bien de stock, {len(low)} bajo mínimo y {len(out)} agotados. "
+            f"Valor a coste £{value:.2f}.")
+
+
+def stock_moves_recent(limit: int = 40) -> list[dict]:
+    return q("""SELECT m.id, m.qty, m.reason, m.ref, m.ts, p.name, p.brand, p.unit FROM stock_moves m
+                JOIN products p ON p.id=m.product_id ORDER BY m.ts DESC, m.id DESC LIMIT ?""", (limit,))
+
+
 # ───────────────────────── sales / cash ─────────────────────────
 def finish_appointment(a: dict):
     """Mark as done, use the service's products from stock, update the client's last visit."""
@@ -755,13 +837,20 @@ def panel_data(kind: str, day_s: str = "") -> dict:
     if kind == "recipes":
         return {"ok": True, "kind": kind, "items": recipes_all(), "cats": RECIPE_CATS}
     if kind == "stock":
-        rows = q("""SELECT p.*, s.name supplier FROM products p LEFT JOIN suppliers s ON s.id=p.supplier_id
-                    WHERE p.active=1 ORDER BY (p.stock<=p.min_stock) DESC, p.category, p.name""")
-        items = [{"id": r["id"], "pname": r["name"], "brand": r["brand"] or "", "cost": r["cost"], "price": r["price"], "name": f"{r['brand']} {r['name']}".strip(), "category": r["category"] or "", "stock": r["stock"],
-                  "min": r["min_stock"], "unit": r["unit"] or "", "low": r["stock"] <= r["min_stock"],
-                  "supplier": r["supplier"] or "", "need": max(r["min_stock"] * 2 - r["stock"], 1)} for r in rows]
-        return {"ok": True, "kind": kind, "items": items, "low": sum(i["low"] for i in items),
-                "value": round(sum(r["stock"] * (r["cost"] or 0) for r in rows), 2)}
+        rows = stock_overview()
+        items = [{"id": r["id"], "pname": r["name"], "brand": r["brand"] or "", "cost": r["cost"], "price": r["price"],
+                  "name": _pname(r), "category": r["category"] or "", "stock": r["stock"], "min": r["min_stock"],
+                  "unit": r["unit"] or "", "low": r["status"] != "ok", "status": r["status"], "retail": bool(r["retail"]),
+                  "supplier": r["supplier"] or "", "need": r["need"], "used30": r["used30"], "days_left": r["days_left"],
+                  "pct": r["pct"], "last_in": r["last_in"]} for r in rows]
+        moves = [{"id": m["id"], "d": m["ts"][:16].replace("T", " "), "name": _pname(m), "qty": m["qty"], "unit": m["unit"] or "",
+                  "reason": m["reason"] or "", "ref": m["ref"] or ""} for m in stock_moves_recent(40)]
+        cats = sorted({i["category"] for i in items if i["category"]})
+        return {"ok": True, "kind": kind, "items": items, "moves": moves, "cats": cats,
+                "low": sum(i["status"] == "low" for i in items), "out": sum(i["status"] == "out" for i in items),
+                "have": sum(i["status"] == "ok" for i in items),
+                "value": round(sum(float(r["stock"] or 0) * float(r["cost"] or 0) for r in rows if r["stock"] > 0), 2),
+                "retail_value": round(sum(float(r["stock"] or 0) * float(r["price"] or 0) for r in rows if r["stock"] > 0), 2)}
     return {"ok": False, "error": "unknown panel"}
 
 
@@ -802,6 +891,15 @@ def recipe_text(r: dict) -> str:
     if r.get("notes"):
         parts.append("Notas: " + r["notes"])
     return " ".join(parts)
+
+
+def _show_stock(view: str = "all"):
+    """Opens the Stock screen filtered (have / missing / out / all)."""
+    try:
+        from actions import hud_bridge
+        hud_bridge.request_panel("stock", view or "all")
+    except Exception as e:
+        print(f"[Lumi] Stock: no pude mostrarlo: {e}")
 
 
 def _show_recipe(r: dict | None = None):
@@ -971,24 +1069,49 @@ def panel_action(b: dict) -> dict:
             p = q1("SELECT * FROM products WHERE id=?", (int(b["id"]),))
             if not p:
                 return {"ok": False, "msg": "No encuentro ese producto."}
-            p = move_stock(p, _f(b.get("delta")), "ajuste", "pantalla")
-            return {"ok": True, "msg": f"{p['name']}: quedan {p['stock']:g}."}
+            reason = (b.get("reason") or "ajuste").strip().lower()
+            if reason not in ("ajuste", "entrada", "uso", "venta", "pedido", "rotura"):
+                reason = "ajuste"
+            delta = _f(b.get("delta"))
+            if reason in ("uso", "venta", "rotura"):
+                delta = -abs(delta)
+            elif reason in ("entrada", "pedido"):
+                delta = abs(delta)
+            if not delta:
+                return {"ok": False, "msg": "Pon una cantidad."}
+            p = move_stock(p, delta, reason, (b.get("note") or "pantalla").strip()[:80])
+            return {"ok": True, "msg": f"{p['name']}: quedan {p['stock']:g} {p['unit']}."}
+        if a == "stock_receive":
+            ids = [int(x) for x in (b.get("ids") or [])]
+            rows = [r for r in stock_overview() if r["status"] != "ok" and (not ids or r["id"] in ids)]
+            for r in rows:
+                move_stock(r, r["need"], "pedido", "pedido recibido")
+            return {"ok": True, "msg": f"Pedido recibido: {len(rows)} producto(s) repuestos." if rows else "No había nada pendiente de pedir."}
+        if a == "stock_move_delete":
+            m = q1("SELECT * FROM stock_moves WHERE id=?", (int(b["id"]),))
+            if not m:
+                return {"ok": False, "msg": "No encuentro ese movimiento."}
+            run("UPDATE products SET stock=stock-? WHERE id=?", (m["qty"], m["product_id"]))
+            run("DELETE FROM stock_moves WHERE id=?", (m["id"],))
+            return {"ok": True, "msg": "Movimiento deshecho."}
         if a == "product_save":
             name = (b.get("name") or "").strip()
             if not name:
                 return {"ok": False, "msg": "Pon el nombre del producto."}
             vals = (name, (b.get("brand") or "").strip(), (b.get("unit") or "ud").strip() or "ud", _f(b.get("min_stock")),
                     _f(b.get("cost")), _f(b.get("price")))
+            cat = (b.get("category") or "").strip()
             if b.get("id"):
                 p = q1("SELECT * FROM products WHERE id=?", (int(b["id"]),))
                 if not p:
                     return {"ok": False, "msg": "No encuentro ese producto."}
-                run("UPDATE products SET name=?, brand=?, unit=?, min_stock=?, cost=?, price=? WHERE id=?", vals + (p["id"],))
+                run("UPDATE products SET name=?, brand=?, unit=?, min_stock=?, cost=?, price=?, category=? WHERE id=?",
+                    vals + (cat, p["id"]))
                 new_stock = _f(b.get("stock"), p["stock"])
                 if new_stock != p["stock"]:
                     move_stock(p, new_stock - p["stock"], "ajuste", "pantalla")
                 return {"ok": True, "msg": f"{name} guardado."}
-            add_product(name, brand=vals[1], stock=_f(b.get("stock")), min_stock=vals[3], cost=vals[4], price=vals[5],
+            add_product(name, brand=vals[1], category=cat, stock=_f(b.get("stock")), min_stock=vals[3], cost=vals[4], price=vals[5],
                         unit=vals[2], supplier=(b.get("supplier") or "").strip())
             return {"ok": True, "msg": f"{name} añadido al inventario."}
         if a == "hours_save":
@@ -1169,9 +1292,29 @@ def salon_tool(parameters: dict, player=None, speak=None) -> str:
             return f"{p['brand']} {p['name']}: ahora quedan {p['stock']:g} {p['unit']}.".replace("  ", " ") + \
                 (" ⚠ Por debajo del mínimo." if p["stock"] <= p["min_stock"] else "")
         if act == "inventory":
-            return inventory_text(a.get("product", ""))
-        if act == "low_stock":
-            return order_list()
+            if a.get("product"):
+                return stock_text("all", a.get("product", ""))
+            return stock_text("all") + "\n" + inventory_text("")
+        if act in ("low_stock", "stock_missing"):
+            _show_stock("missing")
+            return stock_text("missing")
+        if act == "stock_have":
+            _show_stock("have")
+            return stock_text("have")
+        if act == "stock_left":
+            return stock_text("all", a.get("product", ""))
+        if act == "stock_out":
+            _show_stock("out")
+            return stock_text("out")
+        if act == "stock_moves":
+            ms = stock_moves_recent(10)
+            return "Últimos movimientos: " + "; ".join(
+                f"{m['ts'][:10]} {_pname(m)} {m['qty']:+g} ({m['reason']})" for m in ms) if ms else "No hay movimientos de stock."
+        if act == "stock_receive":
+            rows = [r for r in stock_overview() if r["status"] != "ok"]
+            for r in rows:
+                move_stock(r, r["need"], "pedido", "pedido recibido")
+            return f"Pedido recibido: he repuesto {len(rows)} producto(s)." if rows else "No había nada pendiente de pedir."
         if act == "link_product":
             s, p = find_service(a.get("service", "")), find_product(a.get("product", ""))
             if not (s and p):
@@ -1197,6 +1340,9 @@ def salon_tool(parameters: dict, player=None, speak=None) -> str:
                         hrs.pop(m2.group(1), None)
                 set_setting("hours", hrs)
             return "Ajustes del salón guardados."
+        if act == "show_stock":
+            _show_stock(a.get("category") or "all")
+            return "Stock en pantalla."
         if act == "open_panel":
             from actions import addons
             return "Panel del salón abierto." if addons.open_page("salon") else "No pude abrir el panel."
@@ -1215,7 +1361,10 @@ TOOL_DECLARATION = {
         "retail products) and reports (day/week/month cash, by staff with commissions, top services). "
         "For 'when' always send an exact local date and time 'YYYY-MM-DD HH:MM' (resolve 'mañana a las 5' yourself). "
         "action: today | book | free_slots | move | cancel | noshow | client | add_client | update_client | add_staff | "
-        "set_service | services | add_product | stock_in | stock_use | inventory | low_stock | link_product | charge | "
+        "set_service | services | add_product | stock_in | stock_use | inventory (summary, or one product) | "
+        "stock_have (what we have) | stock_missing / low_stock (what's missing + order list) | stock_out (sold out) | "
+        "stock_left (how much is left of 'product' and how long it lasts) | stock_moves | stock_receive (order arrived: "
+        "refill everything missing) | show_stock | link_product | charge | "
         "report | week_report (day-by-day summary of this week) | settings | open_panel."
     ),
     "parameters": {

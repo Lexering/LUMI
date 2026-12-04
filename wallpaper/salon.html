@@ -87,6 +87,24 @@
   .qty b { min-width: 42px; text-align: center; font-weight: 500; }
   .tag { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid rgba(255,138,138,.45); color: #ffb3b3; margin-left: 6px; }
   .empty { color: var(--dim); padding: 6px 0; }
+  .stats.st6 { grid-template-columns: repeat(6, 1fr); }
+  .stat.warn .n { color: var(--amber); } .stat.bad .n { color: var(--red); } .stat.good .n { color: var(--ok); }
+  .stat[data-v] { cursor: pointer; } .stat[data-v]:hover { border-color: var(--rose); }
+  .ptools { display: grid; grid-template-columns: 1fr 200px; gap: 10px; margin-bottom: 10px; }
+  .pview { margin-bottom: 12px; } .pview .chip { padding: 6px 12px; font-size: 14px; }
+  .lvl { display: block; width: 100%; min-width: 90px; height: 6px; border-radius: 3px; background: rgba(0,0,0,.35); margin-top: 6px; overflow: hidden; }
+  .lvl i { display: block; height: 100%; border-radius: 3px; background: var(--ok); }
+  .lvl.low i { background: var(--amber); } .lvl.out i { background: var(--red); }
+  .tag.ok { border-color: rgba(159,191,134,.5); color: var(--ok); } .tag.warn { border-color: rgba(242,194,123,.5); color: var(--amber); }
+  .sub2 { color: var(--dim); font-size: 12px; margin-top: 2px; }
+  tr.low td { color: var(--cream); } tr.low td:first-child { box-shadow: inset 3px 0 0 var(--amber); } tr.out td:first-child { box-shadow: inset 3px 0 0 var(--red); }
+  .moves .mv { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13.5px; }
+  .moves .mv:last-child { border-bottom: 0; } .moves .mv .q { font-variant-numeric: tabular-nums; } .moves .mv .q.in { color: var(--ok); } .moves .mv .q.outq { color: #ffb3b3; }
+  .moves .mv small { display: block; color: var(--dim); font-size: 11.5px; }
+  .ord .sup { font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--dim); margin: 10px 0 4px; }
+  .ord .sup:first-child { margin-top: 0; } .ord .it { display: flex; justify-content: space-between; gap: 10px; padding: 4px 0; color: var(--cream); }
+  .ord .it small { color: var(--dim); }
+  @media (max-width: 900px) { .stats.st6 { grid-template-columns: repeat(3, 1fr); } }
   .hint { color: var(--dim); font-size: 13px; margin-top: 10px; }
   .search { position: relative; }
   .search svg { position: absolute; left: 11px; top: 50%; width: 17px; height: 17px; transform: translateY(-50%); stroke: var(--rose);
@@ -203,35 +221,76 @@
 
   <!-- ───────── STOCK ───────── -->
   <section class="tab" id="tab-stock">
-    <div class="stats" id="p-stats"></div>
-    <div class="grid" style="grid-template-columns: 1.6fr 1fr">
+    <div class="stats st6" id="p-stats"></div>
+    <div class="grid" style="grid-template-columns: 1.7fr 1fr">
       <div class="box">
         <h3>Inventario</h3>
+        <div class="ptools">
+          <div class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="p-q" placeholder="Buscar producto, marca o categoría" aria-label="Buscar producto"></div>
+          <select id="p-cat" aria-label="Categoría"><option value="">Todas las categorías</option></select>
+        </div>
+        <div class="chips pview" id="p-view" role="tablist" aria-label="Qué mostrar">
+          <button class="chip sel" type="button" data-v="all">Todo</button>
+          <button class="chip" type="button" data-v="have">Lo que tenemos</button>
+          <button class="chip" type="button" data-v="missing">Lo que falta</button>
+          <button class="chip" type="button" data-v="out">Agotado</button>
+        </div>
         <div id="p-table"></div>
       </div>
-      <div class="box">
-        <h3 id="p-form-title">Añadir producto</h3>
-        <form id="prod" autocomplete="off">
-          <input type="hidden" id="p-id">
-          <label for="p-name">Producto</label><input id="p-name" placeholder="Majirel 7.1" required>
-          <div class="row2">
-            <div><label for="p-brand">Marca</label><input id="p-brand" placeholder="L'Oréal"></div>
-            <div><label for="p-unit">Unidad</label><input id="p-unit" value="ud"></div>
+      <div>
+        <div class="box">
+          <h3>Entrada / salida</h3>
+          <form id="mov" autocomplete="off">
+            <label for="m-prod">Producto</label>
+            <select id="m-prod" required></select>
+            <div class="row2">
+              <div><label for="m-type">Tipo</label>
+                <select id="m-type"><option value="entrada">Entrada (llega)</option><option value="uso">Uso en el salón</option>
+                  <option value="venta">Venta a clienta</option><option value="rotura">Rotura / caducado</option><option value="ajuste">Recuento (cantidad exacta)</option></select></div>
+              <div><label for="m-qty" id="m-qty-l">Cantidad</label><input id="m-qty" inputmode="decimal" value="1" required></div>
+            </div>
+            <div class="btns"><button class="b pri" type="submit">Guardar movimiento</button></div>
+          </form>
+        </div>
+        <div class="box" style="margin-top:16px">
+          <h3>Lista de pedido <span id="o-n" class="tag" hidden></span></h3>
+          <div id="o-list"></div>
+          <div class="btns" id="o-btns" hidden>
+            <button class="b" type="button" id="o-copy">Copiar lista</button>
+            <button class="b pri" type="button" id="o-recv">Pedido recibido</button>
           </div>
-          <div class="row2">
-            <div><label for="p-stock">Cantidad</label><input id="p-stock" inputmode="decimal" value="0"></div>
-            <div><label for="p-min">Mínimo</label><input id="p-min" inputmode="decimal" value="1"></div>
-          </div>
-          <div class="row2">
-            <div><label for="p-cost">Coste (£)</label><input id="p-cost" inputmode="decimal"></div>
-            <div><label for="p-price">Precio venta (£)</label><input id="p-price" inputmode="decimal"></div>
-          </div>
-          <label for="p-supplier">Proveedor (opcional)</label><input id="p-supplier">
-          <div class="btns">
-            <button class="b pri" type="submit" id="p-save">Añadir</button>
-            <button class="b" type="button" id="p-new" hidden>Nuevo producto</button>
-          </div>
-        </form>
+        </div>
+        <div class="box" style="margin-top:16px">
+          <h3 id="p-form-title">Añadir producto</h3>
+          <form id="prod" autocomplete="off">
+            <input type="hidden" id="p-id">
+            <label for="p-name">Producto</label><input id="p-name" placeholder="Majirel 7.1" required>
+            <div class="row2">
+              <div><label for="p-brand">Marca</label><input id="p-brand" placeholder="L'Oréal"></div>
+              <div><label for="p-cat-in">Categoría</label><input id="p-cat-in" list="p-cats" placeholder="Tintes, champús…"><datalist id="p-cats"></datalist></div>
+            </div>
+            <div class="row2">
+              <div><label for="p-stock">Cantidad</label><input id="p-stock" inputmode="decimal" value="0"></div>
+              <div><label for="p-unit">Unidad</label><input id="p-unit" value="ud"></div>
+            </div>
+            <div class="row2">
+              <div><label for="p-min">Mínimo (avisar)</label><input id="p-min" inputmode="decimal" value="1"></div>
+              <div><label for="p-supplier">Proveedor</label><input id="p-supplier"></div>
+            </div>
+            <div class="row2">
+              <div><label for="p-cost">Coste (£)</label><input id="p-cost" inputmode="decimal"></div>
+              <div><label for="p-price">Precio venta (£)</label><input id="p-price" inputmode="decimal"></div>
+            </div>
+            <div class="btns">
+              <button class="b pri" type="submit" id="p-save">Añadir</button>
+              <button class="b" type="button" id="p-new" hidden>Nuevo producto</button>
+            </div>
+          </form>
+        </div>
+        <div class="box" style="margin-top:16px">
+          <h3>Últimos movimientos</h3>
+          <div id="p-moves" class="moves"></div>
+        </div>
       </div>
     </div>
   </section>
@@ -532,38 +591,117 @@
   };
 
   // ───────── stock ─────────
-  let stock = [];
+  let stock = [], stockData = null;
+  let pView = ["all", "have", "missing", "out"].includes(params.get("item")) && params.get("tab") === "stock" ? params.get("item") : "all";
+  const fmtQ = n => (Math.round(n * 100) / 100).toString().replace(".", ",");
+  const STATUS = { ok: ["en stock", "ok"], low: ["bajo mínimo", "warn"], out: ["agotado", ""] };
+  const REASON = { entrada: "Entrada", pedido: "Pedido recibido", alta: "Alta", uso: "Uso", servicio: "Servicio", venta: "Venta", rotura: "Rotura", ajuste: "Recuento" };
   async function loadStock() {
     let d; try { d = await get("/salon_panel?kind=stock"); } catch { toast("Lumi no responde", true); return; }
-    stock = d.items;
-    $("p-stats").innerHTML = `<div class="stat"><div class="n">${d.items.length}</div><div class="l">Productos</div></div>
-      <div class="stat"><div class="n">${d.low}</div><div class="l">Bajo mínimo</div></div>
-      <div class="stat"><div class="n">${money(d.value)}</div><div class="l">Valor a coste</div></div>`;
-    $("p-table").innerHTML = d.items.length ? `<table><tr><th>Producto</th><th>Cantidad</th><th class="r">Mín.</th><th class="r">Pedir</th><th></th></tr>
-      ${d.items.map(i => `<tr data-id="${i.id}" class="${i.low ? "low" : ""}"><td>${esc(i.name)}${i.low ? '<span class="tag">bajo</span>' : ""}
-          ${i.supplier ? `<div style="color:var(--dim);font-size:12px">${esc(i.supplier)}</div>` : ""}</td>
-        <td><span class="qty"><button type="button" data-d="-1" aria-label="Quitar uno">−</button><b>${i.stock} ${esc(i.unit)}</b><button type="button" data-d="1" aria-label="Añadir uno">+</button></span></td>
-        <td class="r">${i.min}</td><td class="r">${i.low ? i.need : ""}</td>
-        <td class="r" style="white-space:nowrap"><button class="b sm" data-do="edit">Editar</button> <button class="b sm danger" data-do="del">Quitar</button></td></tr>`).join("")}</table>`
-      : `<div class="empty">El inventario está vacío. Añada el primer producto con el formulario.</div>`;
+    stockData = d; stock = d.items;
+    $("p-stats").innerHTML = `<div class="stat" data-v="all"><div class="n">${d.items.length}</div><div class="l">Productos</div></div>
+      <div class="stat good" data-v="have"><div class="n">${d.have}</div><div class="l">En stock</div></div>
+      <div class="stat warn" data-v="missing"><div class="n">${d.low}</div><div class="l">Bajo mínimo</div></div>
+      <div class="stat bad" data-v="out"><div class="n">${d.out}</div><div class="l">Agotados</div></div>
+      <div class="stat"><div class="n">${money(d.value)}</div><div class="l">Valor a coste</div></div>
+      <div class="stat"><div class="n">${money(d.retail_value)}</div><div class="l">Valor de venta</div></div>`;
+    document.querySelectorAll("#p-stats [data-v]").forEach(x => x.onclick = () => setView(x.dataset.v));
+    const cat = $("p-cat"), cv = cat.value;
+    cat.innerHTML = `<option value="">Todas las categorías</option>` + d.cats.map(c => `<option>${esc(c)}</option>`).join("");
+    cat.value = d.cats.includes(cv) ? cv : "";
+    $("p-cats").innerHTML = d.cats.map(c => `<option value="${esc(c)}">`).join("");
+    const mp = $("m-prod"), mv = mp.value;
+    mp.innerHTML = d.items.length ? d.items.map(i => `<option value="${i.id}">${esc(i.name)} · quedan ${fmtQ(i.stock)} ${esc(i.unit)}</option>`).join("") : `<option value="">(sin productos)</option>`;
+    if (mv && d.items.some(i => i.id == mv)) mp.value = mv;
+    renderStock(); renderOrder(); renderMoves();
+  }
+  function setView(v) {
+    pView = v;
+    document.querySelectorAll("#p-view .chip").forEach(c => c.classList.toggle("sel", c.dataset.v === v));
+    renderStock();
+  }
+  document.querySelectorAll("#p-view .chip").forEach(c => c.onclick = () => setView(c.dataset.v));
+  $("p-q").oninput = () => renderStock(); $("p-cat").onchange = () => renderStock();
+  function renderStock() {
+    if (!stockData) return;
+    document.querySelectorAll("#p-view .chip").forEach(c => c.classList.toggle("sel", c.dataset.v === pView));
+    const qy = norm($("p-q").value.trim()), cat = $("p-cat").value;
+    let rows = stock.filter(i => (!cat || i.category === cat) && (!qy || norm(`${i.name} ${i.category} ${i.supplier}`).includes(qy)));
+    rows = rows.filter(i => pView === "all" || (pView === "have" && i.stock > 0) || (pView === "missing" && i.status !== "ok") || (pView === "out" && i.status === "out"));
+    const order = { out: 0, low: 1, ok: 2 };
+    if (pView !== "all") rows.sort((a, b) => order[a.status] - order[b.status] || a.name.localeCompare(b.name));
+    const emptyMsg = !stock.length ? "El inventario está vacío. Añada el primer producto con el formulario."
+      : pView === "missing" ? "No falta nada: todo está por encima del mínimo." : pView === "out" ? "No hay nada agotado." : "Ningún producto coincide.";
+    $("p-table").innerHTML = rows.length ? `<table><tr><th>Producto</th><th>Queda</th><th class="r">Mín.</th><th class="r">Gasto/mes</th><th class="r">Dura</th><th></th></tr>
+      ${rows.map(i => `<tr data-id="${i.id}" class="${i.status === "ok" ? "" : i.status === "low" ? "low" : "low out"}">
+        <td>${esc(i.name)} <span class="tag ${STATUS[i.status][1]}">${STATUS[i.status][0]}</span>
+          <div class="sub2">${[i.category, i.supplier, i.last_in ? "última entrada " + i.last_in.split("-").reverse().join("/") : ""].filter(Boolean).map(esc).join(" · ")}</div></td>
+        <td><span class="qty"><button type="button" data-d="-1" aria-label="Quitar uno">−</button><b>${fmtQ(i.stock)} ${esc(i.unit)}</b><button type="button" data-d="1" aria-label="Añadir uno">+</button></span>
+          <span class="lvl ${i.status === "ok" ? "" : i.status}" title="Nivel respecto a lo normal (el doble del mínimo)"><i style="width:${Math.max(i.stock > 0 ? 4 : 0, Math.round(i.pct * 100))}%"></i></span></td>
+        <td class="r">${fmtQ(i.min)}</td>
+        <td class="r">${i.used30 ? fmtQ(i.used30) : "—"}</td>
+        <td class="r">${i.days_left == null ? "—" : i.days_left > 365 ? "+1 año" : i.days_left + " d"}</td>
+        <td class="r" style="white-space:nowrap"><button class="b sm" data-do="mov">Mover</button> <button class="b sm" data-do="edit">Editar</button> <button class="b sm danger" data-do="del">Quitar</button></td></tr>`).join("")}</table>
+      <div class="hint">«Gasto/mes» y «Dura» se calculan con lo usado y vendido en los últimos 30 días.</div>`
+      : `<div class="empty">${emptyMsg}</div>`;
     document.querySelectorAll("#p-table tr[data-id]").forEach(tr => {
       const i = stock.find(x => x.id == tr.dataset.id);
-      tr.querySelectorAll("[data-d]").forEach(b => b.onclick = async () => { const r = await act({ action: "stock_adjust", id: i.id, delta: +b.dataset.d }); if (r.ok) loadStock(); });
+      tr.querySelectorAll("[data-d]").forEach(b => b.onclick = async () => { const r = await act({ action: "stock_adjust", id: i.id, delta: +b.dataset.d, reason: +b.dataset.d > 0 ? "entrada" : "uso" }); if (r.ok) loadStock(); });
       tr.querySelector('[data-do="del"]').onclick = async e => { if (!armed(e.target)) return; const r = await act({ action: "product_delete", id: i.id }); if (r.ok) loadStock(); };
       tr.querySelector('[data-do="edit"]').onclick = () => editProduct(i);
+      tr.querySelector('[data-do="mov"]').onclick = () => { $("m-prod").value = i.id; $("m-qty").focus(); $("m-qty").select(); };
     });
   }
+  function orderGroups() {
+    const by = {};
+    stock.filter(i => i.status !== "ok").forEach(i => (by[i.supplier || "Sin proveedor"] ||= []).push(i));
+    return by;
+  }
+  function renderOrder() {
+    const by = orderGroups(), n = Object.values(by).reduce((a, l) => a + l.length, 0);
+    $("o-n").hidden = !n; $("o-n").textContent = n; $("o-btns").hidden = !n;
+    $("o-list").innerHTML = n ? `<div class="ord">${Object.entries(by).map(([s, l]) => `<div class="sup">${esc(s)}</div>` +
+      l.map(i => `<div class="it"><span>${esc(i.name)}</span><span>pedir <b>${fmtQ(i.need)}</b> ${esc(i.unit)} <small>(quedan ${fmtQ(i.stock)})</small></span></div>`).join("")).join("")}</div>`
+      : `<div class="empty">No hace falta pedir nada.</div>`;
+  }
+  function renderMoves() {
+    const m = stockData.moves;
+    $("p-moves").innerHTML = m.length ? m.slice(0, 15).map(x => `<div class="mv"><div>${esc(x.name)}<small>${esc(x.d.slice(8, 10) + "/" + x.d.slice(5, 7) + " " + x.d.slice(11))} · ${esc(REASON[x.reason] || x.reason)}</small></div>
+      <span class="q ${x.qty > 0 ? "in" : "outq"}">${x.qty > 0 ? "+" : ""}${fmtQ(x.qty)} ${esc(x.unit)}</span>
+      <button class="b sm danger" type="button" data-undo="${x.id}" title="Deshacer este movimiento">Deshacer</button></div>`).join("")
+      : `<div class="empty">Todavía no hay movimientos.</div>`;
+    document.querySelectorAll("#p-moves [data-undo]").forEach(b => b.onclick = async e => { if (!armed(e.target)) return; const r = await act({ action: "stock_move_delete", id: +b.dataset.undo }); if (r.ok) loadStock(); });
+  }
+  $("m-type").onchange = () => { $("m-qty-l").textContent = $("m-type").value === "ajuste" ? "Cantidad que hay ahora" : "Cantidad"; };
+  $("mov").onsubmit = async e => {
+    e.preventDefault();
+    const i = stock.find(x => x.id == $("m-prod").value); if (!i) return;
+    const type = $("m-type").value, n = parseFloat(($("m-qty").value || "").replace(",", "."));
+    if (isNaN(n)) { toast("Pon una cantidad", true); return; }
+    const delta = type === "ajuste" ? n - i.stock : n;
+    if (type === "ajuste" && !delta) { toast("La cantidad ya es esa"); return; }
+    const r = await act({ action: "stock_adjust", id: i.id, delta, reason: type });
+    if (r.ok) { $("m-qty").value = "1"; loadStock(); }
+  };
+  $("o-copy").onclick = async () => {
+    const txt = "Pedido\n" + Object.entries(orderGroups()).map(([s, l]) => s + ":\n" + l.map(i => `- ${i.name}: ${fmtQ(i.need)} ${i.unit}`).join("\n")).join("\n\n");
+    try { await navigator.clipboard.writeText(txt); toast("Lista copiada"); }
+    catch { const t = document.createElement("textarea"); t.value = txt; document.body.appendChild(t); t.select(); document.execCommand("copy"); t.remove(); toast("Lista copiada"); }
+  };
+  $("o-recv").onclick = async e => { if (!armed(e.target)) return; const r = await act({ action: "stock_receive" }); if (r.ok) loadStock(); };
   function editProduct(i) {
     $("p-form-title").textContent = i ? "Editar producto" : "Añadir producto"; $("p-save").textContent = i ? "Guardar" : "Añadir"; $("p-new").hidden = !i;
     $("p-id").value = i ? i.id : ""; $("p-name").value = i ? i.pname : ""; $("p-brand").value = i ? i.brand : ""; $("p-unit").value = i ? i.unit : "ud";
+    $("p-cat-in").value = i ? i.category : "";
     $("p-stock").value = i ? i.stock : 0; $("p-min").value = i ? i.min : 1; $("p-cost").value = i ? (i.cost || "") : ""; $("p-price").value = i ? (i.price || "") : "";
-    $("p-supplier").value = i ? i.supplier : ""; $("p-supplier").disabled = !!i; if (i) $("p-name").focus();
+    $("p-supplier").value = i ? i.supplier : ""; $("p-supplier").disabled = !!i; if (i) { $("p-name").focus(); $("prod").scrollIntoView({ behavior: "smooth", block: "center" }); }
   }
   $("p-new").onclick = () => editProduct(null);
   $("prod").onsubmit = async e => {
     e.preventDefault();
     const r = await act({ action: "product_save", id: $("p-id").value, name: $("p-name").value, brand: $("p-brand").value, unit: $("p-unit").value,
-                          stock: $("p-stock").value, min_stock: $("p-min").value, cost: $("p-cost").value, price: $("p-price").value, supplier: $("p-supplier").value });
+                          category: $("p-cat-in").value, stock: $("p-stock").value, min_stock: $("p-min").value, cost: $("p-cost").value,
+                          price: $("p-price").value, supplier: $("p-supplier").value });
     if (r.ok) { editProduct(null); loadStock(); }
   };
 
