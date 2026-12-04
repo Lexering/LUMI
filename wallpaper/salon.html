@@ -420,6 +420,12 @@
             <button class="b pri" type="submit">Guardar</button>
           </form>
           <div class="hint">Cree un token gratis en huggingface.co → Settings → Access Tokens (tipo «Read») y péguelo aquí.</div>
+          <label style="margin-top:14px">Gratis cada día: Cloudflare Workers AI (la mejor opción gratis)</label>
+          <form id="cf-form" style="display:grid;grid-template-columns:1fr 1fr auto;gap:8px" autocomplete="off">
+            <input id="cf-acc" placeholder="Account ID" aria-label="Account ID de Cloudflare">
+            <input id="cf-tok" type="password" placeholder="API token" aria-label="Token de Cloudflare">
+            <button class="b" type="submit">Guardar</button>
+          </form>
           <label style="margin-top:14px">Fotos como ChatGPT: clave de OpenAI con saldo (opcional, de pago)</label>
           <form id="ok-form" style="display:flex;gap:8px" autocomplete="off">
             <input id="ok-key" type="password" placeholder="sk-…" aria-label="Clave de OpenAI" style="flex:1">
@@ -876,9 +882,11 @@
     const h = meta.hf || {};
     $("hf-info").innerHTML = h.set ? `Hugging Face (gratis): <span style="color:var(--ok)">✓</span> ${esc(h.hint)}`
       : `Hugging Face (gratis): <span style="color:var(--amber)">no configurado</span>`;
+    if (h.cloudflare) $("hf-info").innerHTML += ` <span style="color:var(--ok)">· Cloudflare (gratis): ✓</span>`;
     if (h.openai) $("hf-info").innerHTML += ` <span style="color:var(--ok)">· OpenAI (ChatGPT): ✓</span>`;
     if (h.gemini_image) $("hf-info").innerHTML += ` <span style="color:var(--ok)">· Clave de Gemini para fotos: ✓</span>`;
   }
+  $("cf-form").onsubmit = async e => { e.preventDefault(); const r = await act({ action: "cf_save", account: $("cf-acc").value, token: $("cf-tok").value }); if (r.ok) { $("cf-acc").value = $("cf-tok").value = ""; await loadMeta(); renderHf(); } };
   $("ok-form").onsubmit = async e => { e.preventDefault(); const r = await act({ action: "openai_key_save", key: $("ok-key").value }); if (r.ok) { $("ok-key").value = ""; await loadMeta(); renderHf(); } };
   $("gk-form").onsubmit = async e => { e.preventDefault(); const r = await act({ action: "img_key_save", key: $("gk-key").value }); if (r.ok) { $("gk-key").value = ""; await loadMeta(); renderHf(); } };
   $("hf-form").onsubmit = async e => { e.preventDefault(); const r = await act({ action: "hf_save", token: $("hf-tok").value }); if (r.ok) { $("hf-tok").value = ""; await loadMeta(); renderHf(); } };

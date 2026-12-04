@@ -373,6 +373,74 @@ def _huggingface(prompt: str, w: int, h: int) -> bytes:
     raise RuntimeError(f"Hugging Face: {last}")
 
 
+CF_MODELS = [  # (model, kind) - best looking first; any that isn't available is skipped
+    ("@cf/black-forest-labs/flux-2-dev", "multipart"),
+    ("@cf/leonardo/lucid-origin", "json"),
+    ("@cf/black-forest-labs/flux-2-klein-9b", "multipart"),
+    ("@cf/black-forest-labs/flux-1-schnell", "json"),
+]
+_cf_ok: str | None = None
+
+
+def _cf_creds() -> tuple[str, str]:
+    try:
+        cfg = json.loads((documents._base_dir() / "config" / "api_keys.json").read_text(encoding="utf-8-sig"))
+        return (cfg.get("cloudflare_account_id") or "").strip(), (cfg.get("cloudflare_token") or "").strip()
+    except Exception:
+        return "", ""
+
+
+def _cloudflare(prompt: str, w: int, h: int) -> bytes:
+    """Cloudflare Workers AI: free daily allowance (no card), FLUX and Lucid Origin models."""
+    import base64
+    import requests
+    global _cf_ok
+    acc, tok = _cf_creds()
+    if not (acc and tok):
+        raise RuntimeError("sin cuenta de Cloudflare")
+    sc = min(1.0, 1024 / max(w, h))
+    w, h = int(w * sc) // 16 * 16, int(h * sc) // 16 * 16
+    hdr = {"Authorization": f"Bearer {tok}"}
+    order = sorted(CF_MODELS, key=lambda m: m[0] != _cf_ok)
+    last = ""
+    for model, kind in order:
+        url = f"https://api.cloudflare.com/client/v4/accounts/{acc}/ai/run/{model}"
+        try:
+            if kind == "multipart":
+                r = requests.post(url, headers=hdr, timeout=150, files={
+                    "prompt": (None, prompt), "width": (None, str(w)), "height": (None, str(h)),
+                    "steps": (None, "28" if "dev" in model else "8")})
+            elif "schnell" in model:
+                r = requests.post(url, headers=hdr, timeout=150, json={"prompt": prompt[:2000], "steps": 8})
+            else:
+                r = requests.post(url, headers=hdr, timeout=150, json={"prompt": prompt, "width": w, "height": h,
+                                                                        "num_steps": 30, "guidance": 4.5})
+        except requests.RequestException as e:
+            last = f"sin conexión con Cloudflare ({type(e).__name__})"
+            continue
+        ct = r.headers.get("content-type", "")
+        if r.status_code == 200 and ct.startswith("image"):
+            _cf_ok = model
+            return r.content
+        try:
+            data = r.json()
+        except ValueError:
+            data = {}
+        res = data.get("result") if isinstance(data, dict) else None
+        img = (res or {}).get("image") if isinstance(res, dict) else None
+        if r.status_code == 200 and img:
+            _cf_ok = model
+            return base64.b64decode(img)
+        errs = (data.get("errors") or [{}]) if isinstance(data, dict) else [{}]
+        msg = (errs[0] or {}).get("message", "") or f"HTTP {r.status_code}"
+        if r.status_code in (401, 403) and "model" not in msg.lower():
+            raise RuntimeError("el token de Cloudflare no vale (necesita permiso «Workers AI»)")
+        if r.status_code == 429 or "neuron" in msg.lower() or "limit" in msg.lower():
+            raise RuntimeError("se ha gastado el cupo gratis de hoy de Cloudflare (se renueva a la 1:00)")
+        last = f"{model.split('/')[-1]}: {msg[:140]}"
+    raise RuntimeError(f"Cloudflare: {last}")
+
+
 def _pollinations(prompt: str, w: int, h: int) -> bytes:
     """Pollinations.ai: free, no key. Anonymous limit: one image every ~45 s per connection."""
     import random
@@ -434,7 +502,7 @@ def free_image(prompt: str, aspect: str | None = "1:1") -> bytes:
     w, h = _SIZES.get(aspect or "1:1", (1024, 1024))
     en = _photo_prompt_en(prompt)
     errors = []
-    for name, fn in (("Hugging Face", _huggingface), ("Pollinations", _pollinations), ("AI Horde", _horde)):
+    for name, fn in (("Cloudflare", _cloudflare), ("Hugging Face", _huggingface), ("Pollinations", _pollinations), ("AI Horde", _horde)):
         try:
             return fn(en, w, h)
         except Exception as e:

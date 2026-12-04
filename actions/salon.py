@@ -1103,7 +1103,8 @@ def hf_status() -> dict:
     tok = (cfg.get("huggingface_token") or cfg.get("hf_token") or "").strip()
     return {"set": bool(tok), "hint": (tok[:5] + "…" + tok[-4:]) if len(tok) > 12 else "",
             "gemini_image": bool((cfg.get("gemini_image_key") or "").strip()),
-            "openai": bool((cfg.get("openai_api_key") or "").strip())}
+            "openai": bool((cfg.get("openai_api_key") or "").strip()),
+            "cloudflare": bool((cfg.get("cloudflare_token") or "").strip() and (cfg.get("cloudflare_account_id") or "").strip())}
 
 
 def panel_meta() -> dict:
@@ -1184,6 +1185,19 @@ def panel_action(b: dict) -> dict:
             if a == "tg_unlink":
                 return telegram_link.unlink()
             return {"ok": True, **telegram_link.status()}
+        if a == "cf_save":
+            acc, tok = (b.get("account") or "").strip(), (b.get("token") or "").strip()
+            if (acc or tok) and not (re.fullmatch(r"[0-9a-f]{32}", acc) and len(tok) > 20):
+                return {"ok": False, "msg": "Revise los datos: el Account ID son 32 letras/números y el token es largo."}
+            path = _keys_path()
+            try:
+                cfg = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+            except Exception:
+                cfg = {}
+            cfg["cloudflare_account_id"], cfg["cloudflare_token"] = acc, tok
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+            return {"ok": True, "msg": "Cloudflare guardado: imágenes gratis cada día." if tok else "Cloudflare borrado."}
         if a == "openai_key_save":
             k = (b.get("key") or "").strip()
             if k and not k.startswith("sk-"):
