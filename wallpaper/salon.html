@@ -87,6 +87,11 @@
   .qty b { min-width: 42px; text-align: center; font-weight: 500; }
   .tag { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid rgba(255,138,138,.45); color: #ffb3b3; margin-left: 6px; }
   .empty { color: var(--dim); padding: 6px 0; }
+  .subnav { margin-bottom: 16px; } .subnav .chip { padding: 8px 16px; }
+  .setgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+  .setgrid > div > .box { margin-top: 0 !important; }
+  .setgrid .box[hidden] { display: none !important; }
+  @media (max-width: 900px) { .setgrid { grid-template-columns: 1fr; } }
   [hidden] { display: none !important; }
   .cal-box { padding-bottom: 14px; } .cal-box .daybar { margin-bottom: 12px; }
   .cal-total { color: var(--dim); font-size: 13px; margin-right: 6px; }
@@ -105,6 +110,10 @@
   .cal .day.sel { background: var(--rose); border-color: var(--rose); color: #1b2012; opacity: 1; }
   .cal .day.sel .c, .cal .day.sel .who, .cal .day.sel .n { color: #1b2012; }
   .cal .blank { min-height: 74px; }
+  .cal.mini { gap: 4px; } .cal.mini .day { min-height: 52px; padding: 5px 6px; border-radius: 10px; gap: 2px; }
+  .cal.mini .day .n { font-size: 16px; } .cal.mini .day .c { font-size: 10.5px; } .cal.mini .who { display: none; } .cal.mini .blank { min-height: 52px; }
+  .daybar.inbox { margin: 0 0 4px; } .daybar .sp { flex: 1; }
+  .dayinfo { color: var(--dim); font-size: 13.5px; }
   @media (max-width: 760px) { .cal .day { min-height: 58px; padding: 5px; } .cal .day .who { display: none; } }
   .ed-grid { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px 10px; padding: 10px 0 4px; }
   .ed-grid label { margin-top: 6px; } .ed-grid .full { grid-column: 1 / -1; } .ed-grid .btns { grid-column: 1 / -1; margin-top: 8px; }
@@ -162,34 +171,36 @@
 <main>
   <!-- ───────── AGENDA ───────── -->
   <section class="tab" id="tab-agenda">
-    <div class="box cal-box">
-      <div class="daybar">
-        <button class="b sm" id="m-prev" type="button" aria-label="Mes anterior">‹</button>
-        <div class="lbl" id="m-label"></div>
-        <span id="m-total" class="cal-total"></span>
-        <button class="b sm" id="d-today" type="button">Hoy</button>
-        <button class="b sm" id="m-next" type="button" aria-label="Mes siguiente">›</button>
-      </div>
-      <div class="cal" id="cal" role="grid" aria-label="Calendario de citas"></div>
-    </div>
-    <div class="daybar" style="margin-top:18px">
-      <button class="b sm" id="d-prev" type="button" aria-label="Día anterior">‹</button>
-      <div class="lbl" id="d-label"></div>
-      <button class="b sm" id="d-next" type="button" aria-label="Día siguiente">›</button>
-      <input type="date" id="d-pick" style="width:auto" aria-label="Elegir fecha">
-    </div>
-    <div class="grid">
+    <div class="grid" style="grid-template-columns: 1.25fr 1fr">
       <div>
         <div class="box">
-          <h3>Huecos libres <span class="sp"></span><span id="d-hours" style="letter-spacing:0;text-transform:none"></span></h3>
-          <div class="chips" id="slots"></div>
-          <div class="hint">Toque un hueco para reservarlo.</div>
-        </div>
-        <div class="box" style="margin-top:16px">
-          <h3>Citas del día</h3>
+          <div class="daybar inbox">
+            <button class="b sm" id="d-prev" type="button" aria-label="Día anterior">‹</button>
+            <div class="lbl" id="d-label"></div>
+            <button class="b sm" id="d-next" type="button" aria-label="Día siguiente">›</button>
+            <span class="sp"></span>
+            <button class="b sm" id="d-today" type="button">Hoy</button>
+            <input type="date" id="d-pick" style="width:auto" aria-label="Elegir fecha">
+          </div>
+          <div class="dayinfo" id="d-info"></div>
+          <h3 style="margin-top:14px">Citas del día</h3>
           <div id="appts"></div>
+          <h3 style="margin-top:20px">Huecos libres <span class="sp"></span><span id="d-hours" style="letter-spacing:0;text-transform:none"></span></h3>
+          <div class="chips" id="slots"></div>
+          <div class="hint">Toque un hueco y rellene «Nueva cita».</div>
         </div>
       </div>
+      <div>
+        <div class="box cal-box">
+          <div class="daybar">
+            <button class="b sm" id="m-prev" type="button" aria-label="Mes anterior">‹</button>
+            <div class="lbl" id="m-label"></div>
+            <span class="sp"></span><span id="m-total" class="cal-total"></span>
+            <button class="b sm" id="m-next" type="button" aria-label="Mes siguiente">›</button>
+          </div>
+          <div class="cal mini" id="cal" role="grid" aria-label="Calendario de citas"></div>
+        </div>
+        <div style="margin-top:16px"></div>
       <div class="box" id="book-box">
         <h3>Nueva cita</h3>
         <form id="book" autocomplete="off">
@@ -200,17 +211,19 @@
           <label for="f-client">Nombre de la clienta / cliente</label>
           <div class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="f-client" list="clients" placeholder="Buscar o escribir nombre" required></div>
           <datalist id="clients"></datalist>
-          <label for="f-phone">Teléfono (opcional)</label>
-          <input id="f-phone" inputmode="tel">
+
           <label for="f-service">Servicio</label>
           <div class="search combo" id="svc-combo"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="f-service-q" placeholder="Buscar servicio (bob, mechas, flequillo…)" role="combobox" aria-expanded="false" aria-controls="svc-list"><input type="hidden" id="f-service"><div class="list" id="svc-list" role="listbox"></div></div>
-          <label for="f-notes">Notas (opcional)</label>
-          <input id="f-notes">
+          <div class="row2">
+            <div><label for="f-phone">Teléfono (opcional)</label><input id="f-phone" inputmode="tel"></div>
+            <div><label for="f-notes">Notas (opcional)</label><input id="f-notes"></div>
+          </div>
           <div class="btns">
             <button class="b pri" type="submit">Reservar</button>
             <button class="b" type="button" id="f-voice">Que me lo pregunte Lumi</button>
           </div>
         </form>
+      </div>
       </div>
     </div>
   </section>
@@ -221,12 +234,12 @@
     <div class="grid">
       <div>
         <div class="box">
-          <h3><span id="c-day-title">Tickets de hoy</span><span class="sp"></span><button class="b sm" id="c-today" type="button" hidden>Volver a hoy</button></h3>
-          <div id="c-sales"></div>
+          <h3>Por cobrar</h3>
+          <div id="c-pending"></div>
         </div>
         <div class="box" style="margin-top:16px">
-          <h3>Historial por días <span class="sp"></span><span style="letter-spacing:0;text-transform:none">toque un día para ver sus tickets</span></h3>
-          <div id="c-history" style="overflow-x:auto"></div>
+          <h3><span id="c-day-title">Tickets de hoy</span><span class="sp"></span><button class="b sm" id="c-today" type="button" hidden>Volver a hoy</button></h3>
+          <div id="c-sales"></div>
         </div>
       </div>
       <div>
@@ -242,12 +255,12 @@
             <div class="btns"><button class="b pri" type="submit">Añadir cobro</button></div>
           </form>
         </div>
-        <div class="box" style="margin-top:16px">
-          <h3>Citas sin cobrar</h3>
-          <div id="c-pending"></div>
-        </div>
       </div>
     </div>
+    <div class="box" style="margin-top:20px">
+          <h3>Historial por días <span class="sp"></span><span style="letter-spacing:0;text-transform:none">toque un día para ver sus tickets</span></h3>
+          <div id="c-history" style="overflow-x:auto"></div>
+        </div>
   </section>
 
   <!-- ───────── STOCK ───────── -->
@@ -255,7 +268,7 @@
     <div class="stats st6" id="p-stats"></div>
     <div class="grid" style="grid-template-columns: 1.7fr 1fr">
       <div class="box">
-        <h3>Inventario</h3>
+        <h3>Inventario <span class="sp"></span><button class="b sm pri" type="button" id="p-add">+ Nuevo producto</button></h3>
         <div class="ptools">
           <div class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="p-q" placeholder="Buscar producto, marca o categoría" aria-label="Buscar producto"></div>
           <select id="p-cat" aria-label="Categoría"><option value="">Todas las categorías</option></select>
@@ -269,30 +282,7 @@
         <div id="p-table"></div>
       </div>
       <div>
-        <div class="box">
-          <h3>Entrada / salida</h3>
-          <form id="mov" autocomplete="off">
-            <label for="m-prod">Producto</label>
-            <select id="m-prod" required></select>
-            <div class="row2">
-              <div><label for="m-type">Tipo</label>
-                <select id="m-type"><option value="entrada">Entrada (llega)</option><option value="uso">Uso en el salón</option>
-                  <option value="venta">Venta a clienta</option><option value="rotura">Rotura / caducado</option><option value="ajuste">Recuento (cantidad exacta)</option></select></div>
-              <div><label for="m-qty" id="m-qty-l">Cantidad</label>
-                <div style="display:flex;gap:6px"><input id="m-qty" inputmode="decimal" value="1" required><select id="m-u" style="width:92px" aria-label="Medida"><option value="ud">ud</option></select></div></div>
-            </div>
-            <div class="btns"><button class="b pri" type="submit">Guardar movimiento</button></div>
-          </form>
-        </div>
-        <div class="box" style="margin-top:16px">
-          <h3>Lista de pedido <span id="o-n" class="tag" hidden></span></h3>
-          <div id="o-list"></div>
-          <div class="btns" id="o-btns" hidden>
-            <button class="b" type="button" id="o-copy">Copiar lista</button>
-            <button class="b pri" type="button" id="o-recv">Pedido recibido</button>
-          </div>
-        </div>
-        <div class="box" style="margin-top:16px">
+        <div class="box" id="p-form-box" style="margin-bottom:16px" hidden>
           <h3 id="p-form-title">Añadir producto</h3>
           <form id="prod" autocomplete="off">
             <input type="hidden" id="p-id">
@@ -320,8 +310,31 @@
             </div>
             <div class="btns">
               <button class="b pri" type="submit" id="p-save">Añadir</button>
-              <button class="b" type="button" id="p-new" hidden>Nuevo producto</button>
+              <button class="b" type="button" id="p-new">Cancelar</button>
             </div>
+          </form>
+        </div>
+        <div class="box">
+          <h3>Lista de pedido <span id="o-n" class="tag" hidden></span></h3>
+          <div id="o-list"></div>
+          <div class="btns" id="o-btns" hidden>
+            <button class="b" type="button" id="o-copy">Copiar lista</button>
+            <button class="b pri" type="button" id="o-recv">Pedido recibido</button>
+          </div>
+        </div>
+        <div class="box" style="margin-top:16px">
+          <h3>Entrada / salida</h3>
+          <form id="mov" autocomplete="off">
+            <label for="m-prod">Producto</label>
+            <select id="m-prod" required></select>
+            <div class="row2">
+              <div><label for="m-type">Tipo</label>
+                <select id="m-type"><option value="entrada">Entrada (llega)</option><option value="uso">Uso en el salón</option>
+                  <option value="venta">Venta a clienta</option><option value="rotura">Rotura / caducado</option><option value="ajuste">Recuento (cantidad exacta)</option></select></div>
+              <div><label for="m-qty" id="m-qty-l">Cantidad</label>
+                <div style="display:flex;gap:6px"><input id="m-qty" inputmode="decimal" value="1" required><select id="m-u" style="width:92px" aria-label="Medida"><option value="ud">ud</option></select></div></div>
+            </div>
+            <div class="btns"><button class="b pri" type="submit">Guardar movimiento</button></div>
           </form>
         </div>
         <div class="box" style="margin-top:16px">
@@ -331,6 +344,7 @@
       </div>
     </div>
   </section>
+
   <!-- ───────── RECETAS ───────── -->
   <section class="tab" id="tab-recipes">
     <div class="grid" style="grid-template-columns: 1fr 1.6fr">
@@ -369,9 +383,15 @@
 
   <!-- ───────── AJUSTES ───────── -->
   <section class="tab" id="tab-settings">
-    <div class="grid" style="grid-template-columns: 1.5fr 1fr">
-      <div>
-        <div class="box">
+    <div class="chips subnav" id="set-nav" role="tablist" aria-label="Secciones de ajustes">
+      <button class="chip sel" type="button" data-sec="salon">Salón</button>
+      <button class="chip" type="button" data-sec="servicios">Servicios y precios</button>
+      <button class="chip" type="button" data-sec="conex">Conexiones</button>
+      <button class="chip" type="button" data-sec="sistema">Actualizaciones</button>
+    </div>
+    <div class="setgrid">
+      <div style="display:contents">
+        <div class="box" data-sec="servicios" style="grid-column:1/-1">
           <h3>Servicios <span class="sp"></span><span style="letter-spacing:0;text-transform:none" id="sv-count"></span></h3>
           <div class="search" style="margin-bottom:10px"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
             <input id="sv-q" placeholder="Buscar servicio"></div>
@@ -386,13 +406,13 @@
           </form>
         </div>
       </div>
-      <div>
-        <div class="box">
+      <div style="display:contents">
+        <div class="box" data-sec="salon">
           <h3>Horario</h3>
           <div id="hours"></div>
           <div class="btns"><button class="b pri" id="hours-save" type="button">Guardar horario</button></div>
         </div>
-        <div class="box" style="margin-top:16px">
+        <div class="box" data-sec="salon">
           <h3>Equipo</h3>
           <div id="team"></div>
           <form id="team-add" class="row3" style="grid-template-columns:1.4fr 1.2fr .8fr auto;align-items:end;margin-top:10px" autocomplete="off">
@@ -402,7 +422,7 @@
             <button class="b pri" type="submit">Añadir</button>
           </form>
         </div>
-        <div class="box" style="margin-top:16px">
+        <div class="box" data-sec="conex">
           <h3>Telegram (hablar con Lumi desde el móvil)</h3>
           <div id="tg-info" style="margin:0 0 10px">…</div>
           <form id="tg-form" style="display:flex;gap:8px" autocomplete="off">
@@ -412,7 +432,7 @@
           <div class="btns" id="tg-more" hidden><button class="b" type="button" id="tg-again">Conectar otro móvil</button><button class="b danger" type="button" id="tg-unlink">Desvincular</button></div>
           <div class="hint" id="tg-hint">Cree el bot en Telegram con @BotFather (/newbot), pegue aquí el token y pulse Conectar.</div>
         </div>
-        <div class="box" style="margin-top:16px">
+        <div class="box" data-sec="conex">
           <h3>Imágenes</h3>
           <div id="hf-info" class="hint" style="margin:0 0 8px">…</div>
           <form id="hf-form" style="display:flex;gap:8px" autocomplete="off">
@@ -437,12 +457,12 @@
             <button class="b" type="submit">Guardar</button>
           </form>
         </div>
-        <div class="box" style="margin-top:16px">
+        <div class="box" data-sec="sistema">
           <h3>Actualizaciones</h3>
           <div style="display:flex;gap:10px;align-items:center"><span id="upd-info" style="flex:1">…</span><button class="b" id="upd-btn" type="button">Buscar actualización</button></div>
           <div class="hint">Lumi se actualiza sola cada pocas horas; este botón lo hace ahora.</div>
         </div>
-        <div class="box" style="margin-top:16px">
+        <div class="box" data-sec="salon">
           <h3>Formas de pago</h3>
           <div class="chips" id="methods"></div>
           <form id="m-add" style="display:flex;gap:8px;margin-top:10px" autocomplete="off">
@@ -561,7 +581,7 @@
     let html = WD.map(w => `<div class="wd">${w}</div>`).join("") + `<div class="blank"></div>`.repeat(d.first_weekday);
     html += d.days.map(x => {
       const num = +x.date.slice(8), cls = ["day", x.n ? "has" : "", x.closed ? "closed" : "", x.date < d.today ? "past" : "", x.date === d.today ? "today" : "", x.date === day ? "sel" : ""].filter(Boolean).join(" ");
-      const c = x.n ? `${x.n} cita${x.n === 1 ? "" : "s"}` : x.closed ? "Cerrado" : "Sin citas";
+      const c = x.n ? `${x.n} cita${x.n === 1 ? "" : "s"}` : x.closed ? "Cerrado" : "—";
       return `<button type="button" class="${cls}" data-d="${x.date}" aria-label="${num}: ${c}"><span class="n">${num}</span><span class="c">${c}</span>
         ${x.names.slice(0, 2).map(w => `<span class="who">${esc(w)}</span>`).join("")}</button>`;
     }).join("");
@@ -579,6 +599,8 @@
     let d; try { d = await get(`/salon_panel?kind=day&date=${day}`); } catch { toast("Lumi no responde", true); return; }
     dayData = d; $("d-label").textContent = d.label === undefined ? day : d.label; $("d-pick").value = d.date;
     $("d-hours").textContent = d.closed ? "Cerrado" : `${d.open}–${d.close}`;
+    const nA = d.appointments.filter(a => a.status !== "noshow").length, nP = d.appointments.filter(a => a.status === "booked" || a.status === "confirmed").length;
+    $("d-info").textContent = d.closed ? "El salón está cerrado este día." : `${nA} cita${nA === 1 ? "" : "s"} · ${nP} por atender · ${d.slots.length} hueco${d.slots.length === 1 ? "" : "s"} libre${d.slots.length === 1 ? "" : "s"} · abierto ${d.open}–${d.close}`;
     $("slots").innerHTML = d.closed ? `<div class="empty">Este día el salón está cerrado.</div>` : d.slots.length
       ? d.slots.map(s => `<button type="button" class="chip" data-t="${s.t}">${s.t}<small>${esc(s.staff.filter(Boolean).join(", ") || "libre")}</small></button>`).join("")
       : `<div class="empty">No quedan huecos libres.</div>`;
@@ -825,20 +847,23 @@
     catch { const t = document.createElement("textarea"); t.value = txt; document.body.appendChild(t); t.select(); document.execCommand("copy"); t.remove(); toast("Lista copiada"); }
   };
   $("o-recv").onclick = async e => { if (!armed(e.target)) return; const r = await act({ action: "stock_receive" }); if (r.ok) loadStock(); };
+  function showProductForm(on) { $("p-form-box").hidden = !on; $("p-add").hidden = on; if (on) { $("p-form-box").scrollIntoView({ behavior: "smooth", block: "start" }); $("p-name").focus(); } }
+  $("p-add").onclick = () => { editProduct(null); showProductForm(true); };
   function editProduct(i) {
-    $("p-form-title").textContent = i ? "Editar producto" : "Añadir producto"; $("p-save").textContent = i ? "Guardar" : "Añadir"; $("p-new").hidden = !i;
+    if (i) showProductForm(true);
+    $("p-form-title").textContent = i ? "Editar producto" : "Nuevo producto"; $("p-save").textContent = i ? "Guardar" : "Añadir";
     $("p-id").value = i ? i.id : ""; $("p-name").value = i ? i.pname : ""; $("p-brand").value = i ? i.brand : ""; $("p-unit").value = i ? i.unit : "ud";
     $("p-cat-in").value = i ? i.category : ""; $("p-size").value = i && i.size ? i.size : ""; $("p-size-u").value = i ? (i.size_unit || "ml") : "ml";
     $("p-stock").value = i ? i.stock : 0; $("p-min").value = i ? i.min : 1; $("p-cost").value = i ? (i.cost || "") : ""; $("p-price").value = i ? (i.price || "") : "";
-    $("p-supplier").value = i ? i.supplier : ""; $("p-supplier").disabled = !!i; if (i) { $("p-name").focus(); $("prod").scrollIntoView({ behavior: "smooth", block: "center" }); }
+    $("p-supplier").value = i ? i.supplier : ""; $("p-supplier").disabled = !!i;
   }
-  $("p-new").onclick = () => editProduct(null);
+  $("p-new").onclick = () => { editProduct(null); showProductForm(false); };
   $("prod").onsubmit = async e => {
     e.preventDefault();
     const r = await act({ action: "product_save", id: $("p-id").value, name: $("p-name").value, brand: $("p-brand").value, unit: $("p-unit").value,
                           category: $("p-cat-in").value, size: $("p-size").value, size_unit: $("p-size-u").value, stock: $("p-stock").value, min_stock: $("p-min").value, cost: $("p-cost").value,
                           price: $("p-price").value, supplier: $("p-supplier").value });
-    if (r.ok) { editProduct(null); loadStock(); }
+    if (r.ok) { editProduct(null); showProductForm(false); loadStock(); }
   };
 
 
@@ -853,6 +878,14 @@
     toast("Buscando actualización…"); let n = 0;
     const iv = setInterval(async () => { const s = await updStatus(); if (++n > 60 || (s && !s.checking && n > 2)) clearInterval(iv); }, 2000);
   };
+  let setSec = "salon";
+  function showSec(k) {
+    setSec = k;
+    document.querySelectorAll("#set-nav .chip").forEach(c => c.classList.toggle("sel", c.dataset.sec === k));
+    document.querySelectorAll(".setgrid .box[data-sec]").forEach(b => b.hidden = b.dataset.sec !== k);
+  }
+  document.querySelectorAll("#set-nav .chip").forEach(c => c.onclick = () => showSec(c.dataset.sec));
+  showSec("salon");
   async function loadSettings() { updStatus(); await loadMeta(); renderServices(); renderHours(); renderTeam(); renderMethods(); renderHf(); tgStatus(); }
   let tgTimer = null;
   async function tgStatus() {
