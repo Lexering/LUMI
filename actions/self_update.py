@@ -120,6 +120,17 @@ def update(force: bool = False) -> str:
                    if uv.exists() else [sys.executable, "-m", "pip", "install", "-q", "-r", str(BASE_DIR / req_name)])
             subprocess.run(cmd, capture_output=True, timeout=1800, creationflags=flags)
         if sys.platform == "darwin":                     # the desktop window is its own process: restart it too
+            try:                                         # permission text so Lumi may open images in Photos
+                ipl = BASE_DIR.parent / "Lumi.app" / "Contents" / "Info.plist"
+                pb = "/usr/libexec/PlistBuddy"
+                if ipl.exists() and subprocess.run([pb, "-c", "Print :NSAppleEventsUsageDescription", str(ipl)],
+                                                   capture_output=True).returncode != 0:
+                    subprocess.run([pb, "-c", "Add :NSAppleEventsUsageDescription string Lumi abre en Fotos las imágenes que crea.",
+                                    str(ipl)], capture_output=True, timeout=10)
+                    subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(ipl.parent.parent)],
+                                   capture_output=True, timeout=60)
+            except Exception:
+                pass
             try:
                 subprocess.run(["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/com.lumi.assistant.wallpaper"],
                                capture_output=True, timeout=20)

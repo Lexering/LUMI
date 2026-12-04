@@ -16,6 +16,8 @@ import io
 import json
 import os
 import re
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -246,7 +248,8 @@ def _pollinations(prompt: str, w: int, h: int) -> bytes:
     url = "https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt)
     last = ""
     for attempt in range(3):
-        params = {"width": w, "height": h, "seed": random.randint(1, 10**9), "nologo": "true"}
+        params = {"width": w, "height": h, "seed": random.randint(1, 10**9), "nologo": "true",
+                  "model": "flux", "referrer": "lumi-salon"}
         try:
             r = requests.get(url, params=params, timeout=150, headers={"User-Agent": "Lumi/1.0"})
             if r.status_code == 200 and r.headers.get("content-type", "").startswith("image") and len(r.content) > 5000:
@@ -262,11 +265,43 @@ def _pollinations(prompt: str, w: int, h: int) -> bytes:
     raise RuntimeError(f"Pollinations no respondió ({last})")
 
 
+def _horde(prompt: str, w: int, h: int) -> bytes:
+    """AI Horde (stablehorde.net): free community service, anonymous key. Slower, but a last resort."""
+    import requests
+    sc = min(1.0, 768 / max(w, h))
+    w, h = max(64, int(w * sc) // 64 * 64), max(64, int(h * sc) // 64 * 64)
+    base = "https://stablehorde.net/api/v2"
+    hdr = {"apikey": "0000000000", "Client-Agent": "Lumi:1.0:salon"}
+    r = requests.post(f"{base}/generate/async", headers=hdr, timeout=30, json={
+        "prompt": prompt, "nsfw": False, "censor_nsfw": True, "r2": True,
+        "params": {"width": w, "height": h, "steps": 25, "n": 1, "sampler_name": "k_euler_a"}})
+    if r.status_code not in (200, 202):
+        raise RuntimeError(f"AI Horde HTTP {r.status_code}: {r.text[:150]}")
+    jid = r.json().get("id")
+    t0 = time.time()
+    while time.time() - t0 < 240:
+        time.sleep(5)
+        st = requests.get(f"{base}/generate/check/{jid}", headers=hdr, timeout=20).json()
+        if st.get("faulted"):
+            raise RuntimeError("AI Horde falló")
+        if st.get("done"):
+            res = requests.get(f"{base}/generate/status/{jid}", headers=hdr, timeout=30).json()
+            gens = res.get("generations") or []
+            if gens and gens[0].get("img"):
+                img = gens[0]["img"]
+                if img.startswith("http"):
+                    return requests.get(img, timeout=60).content
+                import base64
+                return base64.b64decode(img)
+            raise RuntimeError("AI Horde no devolvió imagen")
+    raise RuntimeError("AI Horde tardó demasiado")
+
+
 def free_image(prompt: str, aspect: str | None = "1:1") -> bytes:
     w, h = _SIZES.get(aspect or "1:1", (1024, 1024))
     en = _english(prompt)
     errors = []
-    for name, fn in (("Hugging Face", _huggingface), ("Pollinations", _pollinations)):
+    for name, fn in (("Hugging Face", _huggingface), ("Pollinations", _pollinations), ("AI Horde", _horde)):
         try:
             return fn(en, w, h)
         except Exception as e:
@@ -295,6 +330,47 @@ def save_image(data: bytes, prompt: str) -> Path:
     path.write_bytes(data)
     _last = path
     return path
+
+
+# ═══════════════════════════ ABRIR EN FOTOS ═══════════════════════════
+def open_in_photos(path: Path) -> str:
+    """Abre la imagen en la app Fotos (Mac: la importa y la muestra; Windows: visor Fotos).
+    Si Fotos no puede, la abre en Vista Previa / el visor predeterminado."""
+    path = Path(path)
+    try:
+        if sys.platform == "darwin":
+            pth = str(path).replace("\\", "\\\\").replace('"', '\\"')
+            script = f'''
+tell application "Photos"
+    activate
+    set imgs to import {{POSIX file "{pth}"}} skip check duplicates true
+    if imgs is not missing value and (count of imgs) > 0 then
+        spotlight (item 1 of imgs)
+    end if
+end tell'''
+            r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=90)
+            if r.returncode == 0:
+                return "Fotos"
+            print(f"[Lumi] Fotos no pudo abrirla ({(r.stderr or '').strip()[:200]}): uso Vista Previa")
+            subprocess.Popen(["open", "-a", "Preview", str(path)])
+            return "Vista Previa"
+        if os.name == "nt":
+            try:
+                os.startfile(str(path))           # Windows: Fotos es el visor predeterminado
+            except Exception:
+                subprocess.Popen(["explorer", str(path)])
+            return "Fotos"
+        subprocess.Popen(["xdg-open", str(path)])
+        return "el visor"
+    except Exception as e:
+        print(f"[Lumi] No pude abrir la imagen: {e}")
+        try:
+            if sys.platform == "darwin":
+                subprocess.Popen(["open", str(path)])
+                return "Vista Previa"
+        except Exception:
+            pass
+        return ""
 
 
 # ═══════════════════════════ FUENTES PARA EDITAR ═══════════════════════════
@@ -347,9 +423,10 @@ def image_tool(parameters: dict, player=None, speak=None) -> str:
                 else "No pude enviarla: Telegram no está configurado.")
 
     if action == "open":
-        if _last and _last.exists():
-            documents.open_file(_last)
-            return f"Abierta: {_last.name}."
+        img = _last if (_last and _last.exists()) else find_image("")
+        if img:
+            app = open_in_photos(img)
+            return f"Abierta en {app or 'el visor'}: {img.name}."
         return "No hay ninguna imagen reciente."
 
     if not prompt:
@@ -367,7 +444,8 @@ def image_tool(parameters: dict, player=None, speak=None) -> str:
     try:
         img, comment, model = generate_image(prompt, aspect, src[0] if src else None, src[1] if src else "image/png")
     except Exception as e:
-        if src is not None or not FREE_FALLBACK or "no ha generado" in str(e):
+        print(f"[Lumi] Imagen: Gemini no pudo ({e}); pruebo los servicios gratuitos")
+        if src is not None or not FREE_FALLBACK:
             extra = (" (Editar fotos solo funciona con Gemini; crear imágenes nuevas sí funciona gratis.)"
                      if src is not None else "")
             return f"No pude crear la imagen: {e}{extra}"
@@ -377,14 +455,16 @@ def image_tool(parameters: dict, player=None, speak=None) -> str:
         except Exception as e2:
             return f"No pude crear la imagen: {e} Y {e2}."
     path = save_image(img, prompt)
+    opened = ""
     if p.get("open", True):
-        documents.open_file(path)
+        app = open_in_photos(path)
+        opened = f" La he abierto en {app}." if app else " No pude abrirla automáticamente."
     sent = ""
     if p.get("telegram"):
         from actions import telegram_link
         sent = " Y te la he mandado a Telegram." if telegram_link.send(f"🖼 {prompt[:200]}", photo=path.read_bytes()) else ""
     what = f"Editada «{src[2]}»" if src else "Imagen creada"
-    return f"{what} y guardada en Imágenes\\Lumi como {path.name}.{sent}{free_note}" + (f" Nota del modelo: {comment[:200]}" if comment else "")
+    return f"{what} y guardada en Imágenes/Lumi como {path.name}.{opened}{sent}{free_note}" + (f" Nota del modelo: {comment[:200]}" if comment else "")
 
 
 # Para Telegram: crear/editar y devolver los bytes

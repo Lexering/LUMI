@@ -374,9 +374,19 @@ def _load_system_prompt() -> str:
 _CTRL_RE = re.compile(r"<ctrl\d+>", re.IGNORECASE)
 
 def _clean_transcript(text: str) -> str:
+    # Keep the spaces: Gemini sends the transcript in pieces ("Bue", "nos días") and the spaces
+    # inside each piece say where words start. Stripping them and joining with " " broke words.
     text = _CTRL_RE.sub("", text)
-    text = re.sub(r"[\x00-\x08\x0b-\x1f]", "", text)
-    return text.strip()
+    return re.sub(r"[\x00-\x08\x0b-\x1f]", "", text)
+
+
+def _join_transcript(parts) -> str:
+    t = "".join(parts)
+    t = re.sub(r"\s+", " ", t)
+    t = re.sub(r"\s+([,.;:!?»)\]…])", r"\1", t)
+    t = re.sub(r"([¿¡«(\[])\s+", r"\1", t)
+    t = re.sub(r"([,.;:!?])(?=[^\s\d,.;:!?»)\]…\"'])", r"\1 ", t)
+    return t.strip()
 
 TOOL_DECLARATIONS = [
     {
@@ -1327,6 +1337,9 @@ def _lumi_rules() -> str:
         "RECIPES: Mirta's notebook of cream/mask/treatment recipes and colour formulas is the recipes tool. «La receta de "
         "…», «enséñame la crema de…» → recipes action=get (it shows it on the screen). To save one she dictates → action=add "
         "with name, ingredients (one per line with quantities), steps and notes; ask briefly for what's missing.\n\n"
+        "IMAGES: «hazme/genera/crea una imagen…», «dibuja…», a logo, a poster, a hairstyle idea → ALWAYS call the image tool "
+        "(action=create) with a detailed prompt; never say you can't make images. It opens the image in Photos by itself; "
+        "when the tool returns, say in one sentence that it's ready and open. «Ábrela/enséñamela» → image action=open.\n\n"
         "MONEY: the salon is in the UK. All prices and cash are in British pounds (£); say «libras» (e.g. «25 libras»), never euros.\n\n"
         "CONVERSATION: once someone has called you, keep talking naturally without them repeating your name, and answer "
         "whoever speaks next too. Only stay silent if it is obviously a private chat between other people that has nothing "
@@ -2398,7 +2411,7 @@ class JarvisLive:
                             self._cut_until = 0.0
                             self._flush_playback()
                             if out_buf:
-                                said = " ".join(out_buf).strip()
+                                said = _join_transcript(out_buf)
                                 self.ui.write_log(f"Lumi: {said} …")
                                 out_buf = []
 
@@ -2417,14 +2430,14 @@ class JarvisLive:
                             if self._turn_done_event:
                                 self._turn_done_event.set()
 
-                            full_in = " ".join(in_buf).strip()
+                            full_in = _join_transcript(in_buf)
                             if full_in:
                                 self.ui.write_log(f"You: {full_in}")
                                 emit_log(f"You: {full_in}")
                                 save_message("user", full_in)
                             in_buf = []
 
-                            full_out = " ".join(out_buf).strip()
+                            full_out = _join_transcript(out_buf)
                             if full_out:
                                 self.ui.write_log(f"Lumi: {full_out}")
                                 emit_log(f"Lumi: {full_out}")

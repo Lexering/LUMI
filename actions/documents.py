@@ -91,6 +91,12 @@ def open_file(path: Path):
     try:
         if os.name == "nt":
             os.startfile(str(path))          # abre con el programa predeterminado
+        elif sys.platform == "darwin":
+            import subprocess
+            subprocess.Popen(["open", str(path)])
+        else:
+            import subprocess
+            subprocess.Popen(["xdg-open", str(path)])
     except Exception as e:
         print(f"[Lumi] No pude abrir {path}: {e}")
 

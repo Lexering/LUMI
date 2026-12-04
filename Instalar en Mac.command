@@ -123,6 +123,7 @@ PB=/usr/libexec/PlistBuddy; IPL="$BUNDLE/Contents/Info.plist"
 $PB -c "Set :CFBundleIdentifier $APP_ID.app" "$IPL" 2>/dev/null || $PB -c "Add :CFBundleIdentifier string $APP_ID.app" "$IPL"
 $PB -c "Add :NSMicrophoneUsageDescription string $APP_NAME necesita el micrófono para escucharte." "$IPL" 2>/dev/null
 $PB -c "Add :LSUIElement bool true" "$IPL" 2>/dev/null
+$PB -c "Add :NSAppleEventsUsageDescription string $APP_NAME abre en Fotos las imágenes que crea." "$IPL" 2>/dev/null
 codesign --force --deep --sign - "$BUNDLE" 2>/dev/null
 PLIST="$HOME/Library/LaunchAgents/$APP_ID.plist"
 mkdir -p "$HOME/Library/LaunchAgents"
