@@ -21,7 +21,7 @@
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font-family: var(--sans); user-select: none; }
-  canvas#bg { position: fixed; inset: 0; z-index: 0; }
+  canvas#bg { position: fixed; inset: 0; z-index: 0; width: 100vw; height: 100vh; }
   .app { position: relative; z-index: 1; height: 100vh; display: grid; grid-template-columns: minmax(310px, 24vw) 1fr minmax(330px, 25vw);
          gap: 2vw; padding: 3.4vh 2.4vw 3.4vh; }
   .col { display: flex; flex-direction: column; gap: 1.8vh; min-height: 0; }
@@ -261,7 +261,9 @@
   // ───────── background: silk strands ─────────
   const cv = $("bg"), cx = cv.getContext("2d");
   let W, H, energy = 0;
-  function resize() { W = cv.width = innerWidth * devicePixelRatio; H = cv.height = innerHeight * devicePixelRatio; }
+  // The background is soft and blurry by design: drawing it at reduced resolution looks the same and costs far less CPU
+  const BG_SCALE = .5;
+  function resize() { W = cv.width = Math.round(innerWidth * BG_SCALE); H = cv.height = Math.round(innerHeight * BG_SCALE); }
   addEventListener("resize", resize); resize();
   function drawBg(t) {
     const g = cx.createLinearGradient(0, 0, W, H);
@@ -270,12 +272,12 @@
     const glow = cx.createRadialGradient(W * .5, H * .45, 0, W * .5, H * .45, Math.max(W, H) * .55);
     glow.addColorStop(0, `rgba(201,192,143,${.10 + energy * .12})`); glow.addColorStop(1, "rgba(201,192,143,0)");
     cx.fillStyle = glow; cx.fillRect(0, 0, W, H);
-    cx.lineWidth = 1.1 * devicePixelRatio;
+    cx.lineWidth = 1.1 * BG_SCALE * 1.4;
     const n = 26;
     for (let k = 0; k < n; k++) {
       const p = k / n, y0 = H * (.58 + p * .5);
       cx.beginPath();
-      for (let x = 0; x <= W; x += 18 * devicePixelRatio) {
+      for (let x = 0; x <= W; x += 12) {
         const u = x / W;
         const y = y0 - H * .34 * Math.sin(u * Math.PI) + Math.sin(u * 5 + t / 2600 + k * .33) * H * (.035 + energy * .03)
                   + Math.sin(u * 13 - t / 1700 + k) * H * .006;
@@ -305,8 +307,8 @@
     const col = st === "MUTED" ? "255,138,138" : st === "THINKING" ? "200,167,90" : "238,240,226";
     for (let k = 0; k < 7; k++) {
       ox.beginPath();
-      for (let i = 0; i <= 120; i++) {
-        const a = i / 120 * 6.283;
+      for (let i = 0; i <= 72; i++) {
+        const a = i / 72 * 6.283;
         const r = s * (.33 + k * .018) + Math.sin(a * (3 + k % 3) + t / (700 + k * 90) + k) * s * (.012 + energy * .05);
         const x = c + Math.cos(a + t / (9000 - k * 700)) * r, y = c + Math.sin(a + t / (9000 - k * 700)) * r;
         i ? ox.lineTo(x, y) : ox.moveTo(x, y);
@@ -314,7 +316,17 @@
       ox.strokeStyle = `rgba(${col},${.18 + .06 * (k % 3)})`; ox.lineWidth = devicePixelRatio; ox.stroke();
     }
   }
-  function frame(t) { drawBg(t); drawOrb(t); requestAnimationFrame(frame); }
+  // Frame rate adapts to what Lumi is doing: smooth while she talks, very light while she waits
+  let lastBg = -1e9;
+  function busy() { return live.state === "SPEAKING" || live.state === "THINKING" || live.state === "LISTENING" || energy > .04; }
+  function frame() {
+    const t = performance.now(), on = busy();
+    if (!document.hidden) {
+      drawOrb(t);
+      if (t - lastBg >= (on ? 66 : 200)) { lastBg = t; drawBg(t); }
+    }
+    setTimeout(() => requestAnimationFrame(frame), document.hidden ? 1000 : on ? 33 : 100);
+  }
 
   // ───────── state ─────────
   let live = { state: "OFFLINE", log: [] }, lastKey = "", owner = "";
@@ -328,7 +340,7 @@
     if (key !== lastKey) { lastKey = key; $("bubble").innerHTML = last ? `<small>${last.who === "ai" ? "Lumi" : esc(owner || "Tú")}</small>${esc(last.text)}` : ""; }
     if (live.sys && live.sys.cpu != null) $("sys").textContent = `CPU ${Math.round(live.sys.cpu)}% · RAM ${Math.round(live.sys.ram)}%`;
   }
-  setInterval(poll, 160); poll();
+  (async function pollLoop() { await poll(); setTimeout(pollLoop, busy() ? 180 : 700); })();
 
   // ───────── clock ─────────
   function tick() {

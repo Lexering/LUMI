@@ -220,6 +220,11 @@ class HudCanvas(QWidget):
             self._face_px = None
 
     def _step(self):
+        try:                                  # hidden window (normal on Mac: the desktop is the wallpaper): don't animate
+            if not self.window().isVisible():
+                return
+        except Exception:
+            pass
         self._tick += 1
         now = time.time()
         if now - self._last_t > (0.12 if self.speaking else 0.5):
@@ -577,6 +582,11 @@ class FileDropZone(QWidget):
         layout.addWidget(self._canvas)
 
     def _animate(self):
+        try:
+            if not self.window().isVisible():
+                return
+        except Exception:
+            pass
         self._dash_offset = (self._dash_offset + 0.8) % 20
         self._canvas.update()
 

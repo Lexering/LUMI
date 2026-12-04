@@ -108,10 +108,40 @@ class WakeWord:
             pass
 
     def _work(self):
+        # Voice gate: the recognisers only run while there is sound (plus a short tail), not on silence.
+        # That's most of the day in a salon, and it saves most of the CPU Vosk used.
+        noise, hang_until, active = 300.0, 0.0, False
+        pre: list[bytes] = []
         while True:
             pcm = self._q.get()
             if not self.ready:
                 continue
+            a = np.frombuffer(pcm, dtype=np.int16).astype(np.float32)
+            r = float(np.sqrt(np.mean(a * a))) if a.size else 0.0
+            now = time.monotonic()
+            if r < noise * 1.5:
+                noise = 0.97 * noise + 0.03 * r
+            else:
+                noise = min(noise * 1.001, 3000.0)
+            if r > max(noise * 2.2, 160.0):
+                hang_until = now + 1.5
+            if now >= hang_until:
+                if active:                         # end of a sound: finish and clear the recognisers
+                    active = False
+                    try:
+                        self.spotter.reset()
+                    except Exception:
+                        pass
+                pre = (pre + [pcm])[-3:]           # keep ~a few blocks so the start of the word isn't lost
+                continue
+            if not active:
+                active = True
+                for b in pre:
+                    try:
+                        self.spotter.accept(b)
+                    except Exception:
+                        pass
+                pre = []
             try:
                 text = self.spotter.accept(pcm)
             except Exception:
