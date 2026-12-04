@@ -1176,6 +1176,13 @@ def panel_action(b: dict) -> dict:
                                        service=b.get("service") or "", day_s=b.get("date") or "", time_s=b.get("time") or "",
                                        staff=b.get("staff"), notes=b.get("notes"), price=b.get("price"))
             return {"ok": ok, "msg": msg}
+        if a in ("tg_pair", "tg_unlink", "tg_status"):
+            from actions import telegram_link
+            if a == "tg_pair":
+                return telegram_link.begin_pairing(b.get("token") or "")
+            if a == "tg_unlink":
+                return telegram_link.unlink()
+            return {"ok": True, **telegram_link.status()}
         if a == "hf_save":
             tok = (b.get("token") or "").strip()
             if tok and not tok.startswith("hf_"):

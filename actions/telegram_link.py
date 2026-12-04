@@ -38,18 +38,13 @@ CONFIG = _base_dir() / "config" / "telegram.json"
 REPLY_WINDOW_S = 90          # cuánto espera la respuesta de Lumi para reenviarla
 
 HELP = (
-    "Soy Lumi. Escríbeme, mándame un audio, una foto o un archivo.\n\n"
-    "📋 Información\n/estado – cómo está el PC\n/parte – parte del día (tiempo + noticias)\n"
-    "/noticias – titulares de hoy\n/agenda – tus citas\n/correos – resumen de tu Gmail\n/tienda – informe de Shopify\n"
-    "/registro – qué he hecho hoy\n\n"
-    "🛡 Seguridad\n/panel – panel de seguridad\n/auditoria – nota de seguridad del PC\n/centinela – estado del centinela\n"
-    "/analizar <enlace> – ¿es peligroso?\n/clave <contraseña> – ¿está filtrada?\n"
-    "/panico – silenciar, vigilar y bloquear\n/vigilar · /desarmar · /bloquear\n\n"
-    "👁 Ver / crear\n/captura – pantalla\n/foto – webcam\n/pantalla – qué hay en la pantalla\n"
-    "/imagen <texto> – crear imagen\n/presentacion <tema> – crear presentación\n"
-    "/agente <objetivo> – que lo haga él\n/archivo <nombre> – te envío ese documento\n\n"
-    "📎 Mándame un ARCHIVO y lo analizo (antivirus). Mándame una FOTO y te digo qué veo.\n"
-    "/silencio – micro de casa · /llamada – probar llamada · /ayuda")
+    "Soy Lumi, la asistente del salón. Escríbeme o mándame un audio como si me hablaras "
+    "(«¿qué citas hay mañana?», «reserva a Ana el jueves a las 10 para mechas», «¿cuánto oxidante queda?»).\n\n"
+    "📅 Agenda\n/hoy – citas de hoy\n/manana – citas de mañana\n/semana – próximas citas\n/huecos – huecos libres hoy\n\n"
+    "💷 Caja\n/caja – lo cobrado hoy\n/resumen – resumen de la semana\n\n"
+    "📦 Stock\n/stock – cómo va el inventario\n/falta – lo que falta y la lista de pedido\n\n"
+    "🎨 /imagen <texto> – crear una imagen\n📎 /archivo <nombre> – te envío un documento\n"
+    "/estado – ¿está Lumi encendida? · /ayuda")
 
 
 def _cfg() -> dict:
@@ -72,8 +67,14 @@ def configured() -> bool:
 def _api(method: str, token: str | None = None, http_timeout: float = 15, files=None, **params):
     token = token or _cfg().get("token")
     url = f"https://api.telegram.org/bot{token}/{method}"
-    r = requests.post(url, data=params, files=files, timeout=http_timeout)
-    data = r.json()
+    try:
+        r = requests.post(url, data=params, files=files, timeout=http_timeout)
+        data = r.json()
+    except requests.RequestException:
+        # never let the URL (it contains the token) reach logs or the screen
+        raise RuntimeError("sin conexión con Telegram") from None
+    except ValueError:
+        raise RuntimeError(f"respuesta rara de Telegram (HTTP {r.status_code})") from None
     if not data.get("ok"):
         raise RuntimeError(data.get("description", "error de Telegram"))
     return data["result"]
@@ -141,33 +142,18 @@ def on_alberto_text(text: str):
 # ═══════════════════════════ ESCUCHA ═══════════════════════════
 # Lista de comandos que Telegram muestra en el menú azul del bot y al escribir "/"
 BOT_COMMANDS = [
-    ("ayuda", "Ver todo lo que puedo hacer"),
-    ("estado", "Cómo está el PC"),
-    ("parte", "Parte del día (tiempo + noticias)"),
-    ("noticias", "Titulares importantes de hoy"),
-    ("agenda", "Mis citas de hoy y la semana"),
-    ("correos", "Resumen de mi Gmail"),
-    ("tienda", "Informe de mi tienda Shopify"),
-    ("registro", "Qué ha hecho Lumi hoy"),
-    ("panel", "Panel de seguridad"),
-    ("auditoria", "Nota de seguridad del PC"),
-    ("centinela", "Estado del centinela de seguridad"),
-    ("analizar", "¿Es peligroso este enlace? /analizar <url>"),
-    ("clave", "¿Está filtrada? /clave <contraseña>"),
-    ("captura", "Captura de pantalla"),
-    ("foto", "Foto de la webcam"),
-    ("pantalla", "Qué hay en la pantalla"),
+    ("hoy", "Citas de hoy"),
+    ("manana", "Citas de mañana"),
+    ("semana", "Próximas citas"),
+    ("huecos", "Huecos libres hoy"),
+    ("caja", "Lo cobrado hoy"),
+    ("resumen", "Resumen de la semana"),
+    ("stock", "Cómo va el inventario"),
+    ("falta", "Lo que falta y lista de pedido"),
     ("imagen", "Crear una imagen /imagen <texto>"),
-    ("presentacion", "Crear presentación /presentacion <tema>"),
-    ("agente", "Que lo haga él /agente <objetivo>"),
     ("archivo", "Enviarme un documento /archivo <nombre>"),
-    ("vigilar", "Activar vigilancia"),
-    ("desarmar", "Desactivar vigilancia"),
-    ("bloquear", "Bloquear el PC"),
-    ("panico", "Silenciar, vigilar y bloquear"),
-    ("llamada", "Probar la llamada de alerta"),
-    ("whatsapp", "Probar aviso por WhatsApp"),
-    ("silencio", "Silenciar o activar el micro de casa"),
+    ("estado", "¿Está Lumi encendida?"),
+    ("ayuda", "Ver todo lo que puedo hacer"),
 ]
 
 
@@ -244,7 +230,9 @@ class Link:
             self._command(text.split()[0].lower().split("@")[0], text.split(" ", 1)[1] if " " in text else "")
             return
         expect_reply()
-        self.on_text(f"[Mensaje de Telegram de {OWNER}, desde el móvil. Respóndele breve] {text}")
+        who = (msg.get("from") or {}).get("first_name") or OWNER
+        self.on_text(f"[Mensaje de Telegram de {who}, desde el móvil (no está en el salón). Respóndele breve; "
+                     f"puedes usar tus herramientas (citas, caja, stock…)] {text}")
 
     def _photo(self, msg: dict):
         """Foto con texto = editarla con IA. Foto sin texto = se la pasa a Lumi para preguntarle."""
@@ -303,7 +291,42 @@ class Link:
         return documents.generate([types.Part.from_bytes(data=data, mime_type=mime),
                                    "Transcribe exactamente lo que dice este audio en español. Solo el texto."]).strip()
 
+    def _salon_command(self, cmd: str, arg: str) -> bool:
+        """Salon commands. Returns True when handled."""
+        from datetime import date, timedelta, datetime
+        from actions import salon
+        cmd = cmd.replace("ñ", "n")
+        if cmd in ("/start", "/ayuda", "/help"):
+            send(HELP)
+        elif cmd == "/hoy":
+            send("📅 " + salon.agenda_text(date.today()))
+        elif cmd in ("/manana", "/mañana"):
+            send("📅 " + salon.agenda_text(date.today() + timedelta(days=1)))
+        elif cmd in ("/semana", "/agenda", "/citas"):
+            nx = salon.upcoming_appointments(25)
+            send("📅 Próximas citas:\n" + "\n".join(
+                f"• {salon.fday(datetime.fromisoformat(x['start']).date())} {x['start'][11:16]} — {x['client'] or '¿?'} "
+                f"({x['service'] or ''}{', ' + x['staff'] if x.get('staff') else ''})" for x in nx) if nx else "📅 No hay citas próximas.")
+        elif cmd == "/huecos":
+            d = salon.parse_day(arg) if arg else date.today()
+            send("🕐 " + salon._slots_text(d, {"name": "una cita de 30 min", "duration_min": 30}))
+        elif cmd == "/caja":
+            send("💷 " + salon.report("today"))
+        elif cmd in ("/resumen", "/informe"):
+            send("📊 " + salon.week_report())
+        elif cmd in ("/stock", "/inventario"):
+            send("📦 " + (salon.stock_text("all", arg) if arg else salon.stock_text("all")))
+        elif cmd in ("/falta", "/pedido"):
+            send("📦 " + salon.stock_text("missing"))
+        elif cmd == "/estado":
+            send("✅ Lumi está encendida y escuchando en el salón.")
+        else:
+            return False
+        return True
+
     def _command(self, cmd: str, arg: str):
+        if self._salon_command(cmd, arg):
+            return
         from actions import security, watchdog
         if cmd in ("/start", "/ayuda", "/help"):
             send(HELP)
@@ -415,12 +438,100 @@ class Link:
 _link: Link | None = None
 
 
+_callbacks: tuple | None = None
+_pair: dict = {}          # pairing in progress from the settings screen
+
+
 def start(on_text, on_mute=None, log=print) -> Link | None:
-    global _link
+    global _link, _callbacks
+    _callbacks = (on_text, on_mute, log)
     if _link is None and configured():
         _link = Link(on_text, on_mute, log)
         _link.start()
     return _link
+
+
+# ═══════════════════════════ CONECTAR DESDE AJUSTES ═══════════════════════════
+def status() -> dict:
+    c = _cfg()
+    out = {"bot": c.get("bot", ""), "linked": configured(), "who": c.get("who", "")}
+    if _pair and time.time() < _pair.get("until", 0):
+        out.update({"waiting": True, "code": _pair["code"], "bot": _pair["bot"]})
+    return out
+
+
+def begin_pairing(token: str) -> dict:
+    """Checks the token, then waits (10 min) for someone to send the code to the bot from their phone.
+    That Telegram account becomes the one Lumi answers."""
+    global _pair
+    token = (token or "").strip()
+    if not token:
+        c = _cfg()
+        token = c.get("token", "")
+        if not token:
+            return {"ok": False, "msg": "Pegue el token que le dio @BotFather."}
+    try:
+        me = _api("getMe", token=token)
+    except Exception as e:
+        return {"ok": False, "msg": f"Ese token no funciona ({e}). Cópielo entero desde @BotFather."}
+    stop_link()
+    code = f"{random.randint(0, 999999):06d}"
+    _pair = {"code": code, "bot": me["username"], "token": token, "until": time.time() + 600}
+
+    def wait():
+        global _pair
+        offset = None
+        try:                       # skip old messages
+            ups = _api("getUpdates", token=token, http_timeout=20, timeout=0)
+            if ups:
+                offset = ups[-1]["update_id"] + 1
+        except Exception:
+            pass
+        while _pair.get("code") == code and time.time() < _pair["until"]:
+            try:
+                ups = _api("getUpdates", token=token, http_timeout=40, offset=offset, timeout=25)
+            except Exception:
+                time.sleep(3)
+                continue
+            for u in ups:
+                offset = u["update_id"] + 1
+                m = u.get("message") or {}
+                if code in (m.get("text") or ""):
+                    who = " ".join(x for x in ((m.get("from") or {}).get("first_name"), (m.get("from") or {}).get("last_name")) if x)
+                    _save({"token": token, "chat_id": m["chat"]["id"], "bot": me["username"], "who": who})
+                    _pair = {}
+                    try:
+                        _api("sendMessage", token=token, chat_id=m["chat"]["id"],
+                             text=f"✅ Conectado{', ' + who if who else ''}. Soy Lumi: desde ahora puedes hablarme por aquí.\n\n" + HELP)
+                    except Exception:
+                        pass
+                    if _callbacks:
+                        start(*_callbacks)
+                    print(f"[Lumi] Telegram conectado con {who or 'el móvil'} (@{me['username']})")
+                    return
+        if _pair.get("code") == code:
+            _pair = {}
+
+    threading.Thread(target=wait, daemon=True, name="telegram-pair").start()
+    return {"ok": True, "msg": f"Ahora envíe el código {code} a @{me['username']} desde el móvil."}
+
+
+def stop_link():
+    global _link
+    if _link is not None:
+        _link.running = False
+        _link = None
+
+
+def unlink() -> dict:
+    global _pair
+    stop_link()
+    _pair = {}
+    c = _cfg()
+    c.pop("chat_id", None)
+    c.pop("who", None)
+    _save(c)
+    return {"ok": True, "msg": "Telegram desvinculado. Puede volver a conectarlo cuando quiera."}
 
 
 # ═══════════════════════════ CONFIGURACIÓN INICIAL ═══════════════════════════

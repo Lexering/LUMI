@@ -403,6 +403,16 @@
           </form>
         </div>
         <div class="box" style="margin-top:16px">
+          <h3>Telegram (hablar con Lumi desde el móvil)</h3>
+          <div id="tg-info" style="margin:0 0 10px">…</div>
+          <form id="tg-form" style="display:flex;gap:8px" autocomplete="off">
+            <input id="tg-tok" type="password" placeholder="Token de @BotFather (123456789:ABC…)" aria-label="Token del bot de Telegram" style="flex:1">
+            <button class="b pri" type="submit" id="tg-btn">Conectar</button>
+          </form>
+          <div class="btns" id="tg-more" hidden><button class="b" type="button" id="tg-again">Conectar otro móvil</button><button class="b danger" type="button" id="tg-unlink">Desvincular</button></div>
+          <div class="hint" id="tg-hint">Cree el bot en Telegram con @BotFather (/newbot), pegue aquí el token y pulse Conectar.</div>
+        </div>
+        <div class="box" style="margin-top:16px">
           <h3>Imágenes gratis (Hugging Face)</h3>
           <div id="hf-info" class="hint" style="margin:0 0 8px">…</div>
           <form id="hf-form" style="display:flex;gap:8px" autocomplete="off">
@@ -827,7 +837,31 @@
     toast("Buscando actualización…"); let n = 0;
     const iv = setInterval(async () => { const s = await updStatus(); if (++n > 60 || (s && !s.checking && n > 2)) clearInterval(iv); }, 2000);
   };
-  async function loadSettings() { updStatus(); await loadMeta(); renderServices(); renderHours(); renderTeam(); renderMethods(); renderHf(); }
+  async function loadSettings() { updStatus(); await loadMeta(); renderServices(); renderHours(); renderTeam(); renderMethods(); renderHf(); tgStatus(); }
+  let tgTimer = null;
+  async function tgStatus() {
+    let r; try { r = await (await fetch(BASE + "/salon_action", { method: "POST", headers: { ...AUTH, "Content-Type": "application/json" }, body: JSON.stringify({ action: "tg_status" }) })).json(); } catch { return; }
+    const info = $("tg-info"); clearTimeout(tgTimer);
+    if (r.waiting) {
+      info.innerHTML = `<div style="font-size:15px">Abra <b>@${esc(r.bot)}</b> en Telegram desde el móvil que va a usar Lumi, pulse <b>Iniciar</b> y envíe este código:</div>
+        <div style="font:600 34px var(--serif);letter-spacing:.18em;color:var(--gold);margin:8px 0">${esc(r.code)}</div><div class="hint" style="margin:0">Esperando el código… (10 minutos)</div>`;
+      $("tg-form").hidden = true; $("tg-more").hidden = true; $("tg-hint").hidden = true;
+      tgTimer = setTimeout(tgStatus, 3000); return;
+    }
+    $("tg-hint").hidden = false;
+    if (r.linked) {
+      info.innerHTML = `<span style="color:var(--ok)">✓ Conectado</span> con <b>${esc(r.who || "el móvil")}</b> · bot <b>@${esc(r.bot)}</b>`;
+      $("tg-form").hidden = true; $("tg-more").hidden = false; $("tg-unlink").hidden = false;
+      $("tg-hint").textContent = "Desde ese Telegram puede escribir o mandar audios a Lumi. /ayuda muestra los comandos.";
+    } else {
+      info.innerHTML = r.bot ? `<span style="color:var(--amber)">Sin móvil vinculado</span> · bot @${esc(r.bot)}` : `<span style="color:var(--amber)">No conectado.</span>`;
+      $("tg-form").hidden = false; $("tg-more").hidden = !r.bot; $("tg-unlink").hidden = true;
+      $("tg-hint").textContent = r.bot ? "Pulse Conectar (sin token) para generar otro código, o pegue un token nuevo." : "Cree el bot en Telegram con @BotFather (/newbot), pegue aquí el token y pulse Conectar.";
+    }
+  }
+  $("tg-form").onsubmit = async e => { e.preventDefault(); const r = await act({ action: "tg_pair", token: $("tg-tok").value }); if (r.ok) { $("tg-tok").value = ""; tgStatus(); } };
+  $("tg-again").onclick = async () => { const r = await act({ action: "tg_pair", token: "" }); if (r.ok) tgStatus(); };
+  $("tg-unlink").onclick = async e => { if (!armed(e.target)) return; const r = await act({ action: "tg_unlink" }); if (r.ok) tgStatus(); };
   function renderHf() {
     const h = meta.hf || {};
     $("hf-info").innerHTML = h.set ? `<span style="color:var(--ok)">✓ Configurado</span> (${esc(h.hint)}). Lumi crea imágenes gratis con Hugging Face.`
