@@ -100,7 +100,7 @@ import json
 import sys
 import time
 import traceback
-from datetime import datetime
+from datetime import datetime, date
 from pathlib import Path
 
 import numpy as np
@@ -1066,7 +1066,8 @@ TOOL_DECLARATIONS = [
     {
         "name": "agenda",
         "description": (
-            "Calendar and reminders (local). action=add: add an event from natural language (text='dentista mañana "
+            "PERSONAL calendar and reminders of Mirta (not the salon's client appointments: those are the salon tool, "
+            "although today/next here also report them). action=add: add an event from natural language (text='dentista mañana "
             "a las 10 en la clínica'). today: what's on today. week: this week. next: next event. list: upcoming. "
             "delete: remove by words (text='dentista'). Use for 'recuérdame…', 'tengo reunión el viernes', "
             "'qué tengo hoy', 'cuál es mi próxima cita', 'borra la cita de…'. Lumi reminds before each event."
@@ -1641,6 +1642,11 @@ class JarvisLive:
         except Exception:
             agenda_hoy = ""
         try:
+            from actions import salon as _sal
+            agenda_hoy = (agenda_hoy + " " if agenda_hoy else "") + "Citas del salón hoy: " + _sal.agenda_text(date.today())
+        except Exception:
+            pass
+        try:
             from actions import watchdog
             if watchdog.should_brief_today():
                 self.speak(watchdog.briefing_instruction(first_of_day=True)
@@ -1964,6 +1970,20 @@ class JarvisLive:
             elif name == "agenda":
                 r = await loop.run_in_executor(None, lambda: agenda_tool(parameters=args))
                 result = r or "Done."
+                # «¿qué tengo hoy?» is usually about the SALON agenda: always add the salon's appointments
+                if (args.get("action") or "today").lower() in ("today", "hoy", "week", "semana", "next", "proxima", "siguiente", "list", "todo"):
+                    try:
+                        from actions import salon as _sal
+                        if (args.get("action") or "").lower() in ("next", "proxima", "siguiente", "list", "todo", "week", "semana"):
+                            nx = _sal.upcoming_appointments(8)
+                            sal = ("Próximas citas del salón: " + "; ".join(
+                                f"{_sal.fday(datetime.fromisoformat(x['start']).date())} {x['start'][11:16]} {x['client'] or '¿?'} "
+                                f"({x['service'] or ''})" for x in nx) + ".") if nx else "No hay citas próximas en el salón."
+                        else:
+                            sal = _sal.agenda_text(date.today())
+                        result = f"CITAS DEL SALÓN (hoy es {datetime.now():%d/%m/%Y %H:%M}): {sal}\nAGENDA PERSONAL: {result}"
+                    except Exception as e:
+                        print(f"[Lumi] Agenda del salón no disponible: {e}")
             elif name == "autopilot":
                 def _safe_run(tname, targs):
                     fns = {"research": research_tool, "analyze_data": lambda p: data_tool(parameters=p, player=self.ui),

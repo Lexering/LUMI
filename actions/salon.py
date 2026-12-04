@@ -123,6 +123,11 @@ def db() -> sqlite3.Connection:
             if not get_setting("hours_8_18_gbp", False, _conn):     # salon in the UK: 8:00-18:00
                 set_setting("hours", DEFAULT_HOURS, _conn)
                 set_setting("hours_8_18_gbp", True, _conn)
+            pcols = {r[1] for r in _conn.execute("PRAGMA table_info(products)").fetchall()}
+            if "size" not in pcols:          # contents per unit (e.g. a 1000 ml bottle) to count what's left in ml/g
+                _conn.execute("ALTER TABLE products ADD COLUMN size REAL DEFAULT 0")
+            if "size_unit" not in pcols:
+                _conn.execute("ALTER TABLE products ADD COLUMN size_unit TEXT DEFAULT 'ml'")
             if get_setting("hours", None, _conn) is None:
                 set_setting("hours", DEFAULT_HOURS, _conn)
                 set_setting("slot_min", 15, _conn)
@@ -478,11 +483,112 @@ def move(client_q="", new_when="", appt_id=None, staff_q="") -> str:
     return f"Cita movida al {fday(start)} a las {start:%H:%M}."
 
 
+def upcoming_appointments(limit: int = 5) -> list[dict]:
+    return q("""SELECT a.*, c.name client, s.name service, st.name staff FROM appointments a
+                LEFT JOIN clients c ON c.id=a.client_id LEFT JOIN services s ON s.id=a.service_id
+                LEFT JOIN staff st ON st.id=a.staff_id
+                WHERE a.start>=? AND a.status IN ('booked','confirmed') ORDER BY a.start LIMIT ?""",
+             ((datetime.now() - timedelta(minutes=30)).isoformat(timespec="seconds"), limit))
+
+
+def edit_appointment(appt_id: int, client: str = "", phone: str = "", service: str = "", day_s: str = "", time_s: str = "",
+                     staff: str | None = None, notes: str | None = None, price=None) -> tuple[bool, str]:
+    """Change any detail of a booked appointment (client, service, day/time, professional, notes, price)."""
+    a = q1("SELECT * FROM appointments WHERE id=?", (int(appt_id),))
+    if not a:
+        return False, "No encuentro esa cita."
+    old_start = datetime.fromisoformat(a["start"])
+    svc = q1("SELECT * FROM services WHERE id=?", (a["service_id"],)) if a["service_id"] else None
+    new_svc = find_service(service) if service else None
+    if service and not new_svc:
+        return False, f"No tengo el servicio «{service}»."
+    if new_svc and (not svc or new_svc["id"] != svc["id"]):
+        svc_changed = True
+        svc = new_svc
+    else:
+        svc_changed = False
+    dur = timedelta(minutes=int(svc["duration_min"])) if svc_changed else datetime.fromisoformat(a["end"]) - old_start
+    start = old_start
+    if day_s or time_s:
+        try:
+            d = date.fromisoformat(day_s) if day_s else old_start.date()
+            hh, mm = (time_s or old_start.strftime("%H:%M")).replace(".", ":").split(":")[:2]
+            start = datetime.combine(d, datetime.min.time()).replace(hour=int(hh), minute=int(mm))
+        except Exception:
+            return False, "La fecha u hora no es válida."
+    end = start + dur
+    st_id = a["staff_id"]
+    if staff is not None:
+        if staff.strip():
+            stf = find_staff(staff)
+            if not stf:
+                return False, f"No tengo a «{staff}» en el equipo."
+            st_id = stf["id"]
+        else:
+            st_id = None
+    if start != old_start or end != datetime.fromisoformat(a["end"]) or st_id != a["staff_id"]:
+        hours = _hours_for(start.date())
+        if not hours or start < hours[0] or end > hours[1]:
+            return False, f"A esa hora el salón está cerrado ({fday(start.date())})."
+        if _busy(st_id, start, end, ignore_id=a["id"]):
+            return False, "A esa hora ya hay otra cita con esa profesional. " + _slots_text(start.date(), svc or {"name": "la cita", "duration_min": int(dur.total_seconds() // 60)}, st_id)
+    cid = a["client_id"]
+    if client.strip():
+        c = q1("SELECT * FROM clients WHERE lower(name)=lower(?)", (client.strip(),)) or add_client(client.strip(), phone=phone.strip())
+        cid = c["id"]
+    if phone.strip() and cid:
+        update_client(cid, phone=phone.strip())
+    new_price = a["price"]
+    if price not in (None, ""):
+        try:
+            new_price = float(str(price).replace(",", "."))
+        except ValueError:
+            pass
+    elif svc_changed:
+        new_price = svc["price"]
+    run("""UPDATE appointments SET client_id=?, service_id=?, staff_id=?, start=?, "end"=?, price=?, notes=?,
+           reminded=CASE WHEN ?<>start THEN 0 ELSE reminded END WHERE id=?""",
+        (cid, svc["id"] if svc else a["service_id"], st_id, start.isoformat(), end.isoformat(), new_price,
+         a["notes"] if notes is None else notes, start.isoformat(), a["id"]))
+    return True, f"Cita guardada: {fday(start.date())} a las {start:%H:%M}."
+
+
+def month_data(ym: str) -> dict:
+    """Calendar month: every day with how many appointments it has (and whether the salon is open)."""
+    try:
+        y, m = (int(x) for x in (ym or "").split("-")[:2])
+        first = date(y, m, 1)
+    except Exception:
+        first = date.today().replace(day=1)
+    nxt = (first.replace(day=28) + timedelta(days=4)).replace(day=1)
+    rows = q("""SELECT substr(a.start,1,10) d, substr(a.start,12,5) t, a.status, c.name client, s.name service FROM appointments a
+                LEFT JOIN clients c ON c.id=a.client_id LEFT JOIN services s ON s.id=a.service_id
+                WHERE a.start>=? AND a.start<? AND a.status NOT IN ('cancelled') ORDER BY a.start""",
+             (first.isoformat(), nxt.isoformat()))
+    by = {}
+    for r in rows:
+        by.setdefault(r["d"], []).append(r)
+    days, d = [], first
+    while d < nxt:
+        lst = by.get(d.isoformat(), [])
+        days.append({"date": d.isoformat(), "n": len([x for x in lst if x["status"] != "noshow"]),
+                     "closed": not _hours_for(d), "first": lst[0]["t"] if lst else "",
+                     "names": [f"{x['t']} {x['client'] or ''}".strip() for x in lst[:3]]})
+        d += timedelta(days=1)
+    meses = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
+    return {"ok": True, "month": first.strftime("%Y-%m"), "label": f"{meses[first.month - 1]} {first.year}",
+            "first_weekday": first.weekday(), "today": date.today().isoformat(), "days": days,
+            "total": sum(x["n"] for x in days)}
+
+
 def agenda_text(day: date, staff_q: str = "") -> str:
     staff = find_staff(staff_q) if staff_q else None
     rows = appointments_on(day, staff["id"] if staff else None)
     if not rows:
-        return f"No hay citas el {fday(day)}."
+        nxt = upcoming_appointments(4)
+        more = (" Próximas citas: " + "; ".join(f"{fday(datetime.fromisoformat(r['start']).date())} {r['start'][11:16]} "
+                                                f"{r['client'] or '¿?'} ({r['service'] or ''})" for r in nxt) + ".") if nxt else " No hay ninguna cita próxima."
+        return f"No hay citas el {fday(day)}." + more
     return f"{len(rows)} cita(s) el {fday(day)}:\n" + "\n".join(
         f"- {r['start'][11:16]} {r['client'] or '¿?'} · {r['service'] or ''}" + (f" · {r['staff']}" if r["staff"] else "")
         + (" ✓" if r["status"] == "done" else "") + (f" ⚠ {r['allergies']}" if r["allergies"] else "") for r in rows)
@@ -544,6 +650,16 @@ def inventory_text(query: str = "") -> str:
 USE_REASONS = ("uso", "servicio", "venta")
 
 
+def qty_text(r: dict, qty: float | None = None) -> str:
+    """'2 ud' or, for liquids with a size, '1350 ml (1,35 botes de 1000 ml)'."""
+    qv = float(r["stock"] if qty is None else qty)
+    size = float(r.get("size") or 0)
+    if size > 0:
+        tot = qv * size
+        return f"{tot:,.0f} {r.get('size_unit') or 'ml'}".replace(",", ".") + f" ({qv:.2f}".rstrip("0").rstrip(".") + f" × {size:g} {r.get('size_unit') or 'ml'})"
+    return f"{qv:g} {r.get('unit') or 'ud'}"
+
+
 def stock_overview() -> list[dict]:
     """Every active product with what's left, how fast it's used (last 30 days) and how long it will last."""
     since = (datetime.now() - timedelta(days=30)).isoformat(timespec="seconds")
@@ -581,13 +697,14 @@ def stock_text(view: str = "all", query: str = "") -> str:
             return f"No encuentro «{query}» en el inventario."
         lines = []
         for r in rows[:6]:
-            t = f"{_pname(r)}: quedan {r['stock']:g} {r['unit']}"
+            t = f"{_pname(r)}: quedan {qty_text(r)}"
             if r["status"] == "out":
                 t += " (AGOTADO)"
             elif r["status"] == "low":
                 t += f" (por debajo del mínimo de {r['min_stock']:g})"
             if r["used30"]:
-                t += f"; se gastan unos {r['used30']:g} al mes"
+                t += "; se gastan unos " + (f"{r['used30'] * float(r['size']):.0f} {r.get('size_unit') or 'ml'}" if float(r.get("size") or 0) > 0
+                                            else f"{r['used30']:g} {r['unit']}") + " al mes"
                 if r["days_left"] is not None:
                     t += f", da para unos {r['days_left']} días"
             lines.append(t + ".")
@@ -601,7 +718,7 @@ def stock_text(view: str = "all", query: str = "") -> str:
         if not have and not low:
             return "Ahora mismo no hay nada en stock."
         return f"Tenemos {len(have) + len(low)} producto(s) en stock:\n" + "\n".join(
-            f"- {_pname(r)}: {r['stock']:g} {r['unit']}" + (" (bajo)" if r["status"] == "low" else "") for r in (have + low)[:40])
+            f"- {_pname(r)}: {qty_text(r)}" + (" (bajo)" if r["status"] == "low" else "") for r in (have + low)[:40])
     if view in ("missing", "falta", "low"):
         if not low and not out:
             return "No falta nada: todo está por encima del mínimo."
@@ -609,7 +726,7 @@ def stock_text(view: str = "all", query: str = "") -> str:
         if out:
             txt.append(f"Agotados ({len(out)}): " + ", ".join(_pname(r) for r in out[:20]) + ".")
         if low:
-            txt.append(f"Bajo mínimo ({len(low)}): " + ", ".join(f"{_pname(r)} (quedan {r['stock']:g})" for r in low[:20]) + ".")
+            txt.append(f"Bajo mínimo ({len(low)}): " + ", ".join(f"{_pname(r)} (quedan {qty_text(r)})" for r in low[:20]) + ".")
         return "\n".join(txt) + "\n" + order_list()
     if view in ("out", "agotado"):
         return ("Agotados: " + ", ".join(_pname(r) for r in out) + ".") if out else "No hay nada agotado."
@@ -619,7 +736,7 @@ def stock_text(view: str = "all", query: str = "") -> str:
 
 
 def stock_moves_recent(limit: int = 40) -> list[dict]:
-    return q("""SELECT m.id, m.qty, m.reason, m.ref, m.ts, p.name, p.brand, p.unit FROM stock_moves m
+    return q("""SELECT m.id, m.qty, m.reason, m.ref, m.ts, p.name, p.brand, p.unit, p.size, p.size_unit FROM stock_moves m
                 JOIN products p ON p.id=m.product_id ORDER BY m.ts DESC, m.id DESC LIMIT ?""", (limit,))
 
 
@@ -836,15 +953,19 @@ def panel_data(kind: str, day_s: str = "") -> dict:
                             and a["start"] <= datetime.now().isoformat()]}
     if kind == "recipes":
         return {"ok": True, "kind": kind, "items": recipes_all(), "cats": RECIPE_CATS}
+    if kind == "month":
+        return month_data(day_s or "")
     if kind == "stock":
         rows = stock_overview()
         items = [{"id": r["id"], "pname": r["name"], "brand": r["brand"] or "", "cost": r["cost"], "price": r["price"],
+                  "size": float(r.get("size") or 0), "size_unit": r.get("size_unit") or "ml",
                   "name": _pname(r), "category": r["category"] or "", "stock": r["stock"], "min": r["min_stock"],
                   "unit": r["unit"] or "", "low": r["status"] != "ok", "status": r["status"], "retail": bool(r["retail"]),
                   "supplier": r["supplier"] or "", "need": r["need"], "used30": r["used30"], "days_left": r["days_left"],
                   "pct": r["pct"], "last_in": r["last_in"]} for r in rows]
         moves = [{"id": m["id"], "d": m["ts"][:16].replace("T", " "), "name": _pname(m), "qty": m["qty"], "unit": m["unit"] or "",
-                  "reason": m["reason"] or "", "ref": m["ref"] or ""} for m in stock_moves_recent(40)]
+                  "reason": m["reason"] or "", "ref": m["ref"] or "",
+                  "size": float(m.get("size") or 0), "size_unit": m.get("size_unit") or "ml"} for m in stock_moves_recent(40)]
         cats = sorted({i["category"] for i in items if i["category"]})
         return {"ok": True, "kind": kind, "items": items, "moves": moves, "cats": cats,
                 "low": sum(i["status"] == "low" for i in items), "out": sum(i["status"] == "out" for i in items),
@@ -970,8 +1091,22 @@ RECIPES_DECLARATION = {
 }
 
 
+def _keys_path() -> Path:
+    return Path(__file__).resolve().parent.parent / "config" / "api_keys.json"
+
+
+def hf_status() -> dict:
+    try:
+        cfg = json.loads(_keys_path().read_text(encoding="utf-8-sig"))
+    except Exception:
+        cfg = {}
+    tok = (cfg.get("huggingface_token") or cfg.get("hf_token") or "").strip()
+    return {"set": bool(tok), "hint": (tok[:5] + "…" + tok[-4:]) if len(tok) > 12 else "",
+            "gemini_image": bool((cfg.get("gemini_image_key") or "").strip())}
+
+
 def panel_meta() -> dict:
-    return {"ok": True,
+    return {"ok": True, "hf": hf_status(),
             "services": [{"id": s["id"], "name": s["name"], "cat": s["category"] or "", "min": s["duration_min"], "price": s["price"]}
                          for s in q("SELECT * FROM services WHERE active=1 ORDER BY category, name")],
             "staff": [{"id": s["id"], "name": s["name"]} for s in q("SELECT id, name FROM staff WHERE active=1 ORDER BY name")],
@@ -1036,6 +1171,24 @@ def panel_action(b: dict) -> dict:
             return {"ok": msg.startswith("Cita #"), "msg": msg}
         if a == "cancel":
             return {"ok": True, "msg": cancel(appt_id=int(b["id"]), noshow=bool(b.get("noshow")))}
+        if a == "appt_edit":
+            ok, msg = edit_appointment(int(b["id"]), client=b.get("client") or "", phone=b.get("phone") or "",
+                                       service=b.get("service") or "", day_s=b.get("date") or "", time_s=b.get("time") or "",
+                                       staff=b.get("staff"), notes=b.get("notes"), price=b.get("price"))
+            return {"ok": ok, "msg": msg}
+        if a == "hf_save":
+            tok = (b.get("token") or "").strip()
+            if tok and not tok.startswith("hf_"):
+                return {"ok": False, "msg": "El token de Hugging Face empieza por hf_"}
+            path = _keys_path()
+            try:
+                cfg = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+            except Exception:
+                cfg = {}
+            cfg["huggingface_token"] = tok
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+            return {"ok": True, "msg": "Token de Hugging Face guardado: ya puedo crear imágenes gratis." if tok else "Token borrado."}
         if a == "charge_appt":
             msg = charge(appt_id=int(b["id"]), method=b.get("method") or "efectivo", tip=_f(b.get("tip")),
                          amount=b.get("amount") if b.get("amount") not in (None, "") else None)
@@ -1070,6 +1223,8 @@ def panel_action(b: dict) -> dict:
             if not p:
                 return {"ok": False, "msg": "No encuentro ese producto."}
             reason = (b.get("reason") or "ajuste").strip().lower()
+            if b.get("in_size") and float(p.get("size") or 0) > 0:      # quantity given in ml / g
+                b["delta"] = _f(b.get("delta")) / float(p["size"])
             if reason not in ("ajuste", "entrada", "uso", "venta", "pedido", "rotura"):
                 reason = "ajuste"
             delta = _f(b.get("delta"))
@@ -1080,7 +1235,7 @@ def panel_action(b: dict) -> dict:
             if not delta:
                 return {"ok": False, "msg": "Pon una cantidad."}
             p = move_stock(p, delta, reason, (b.get("note") or "pantalla").strip()[:80])
-            return {"ok": True, "msg": f"{p['name']}: quedan {p['stock']:g} {p['unit']}."}
+            return {"ok": True, "msg": f"{p['name']}: quedan {qty_text(p)}."}
         if a == "stock_receive":
             ids = [int(x) for x in (b.get("ids") or [])]
             rows = [r for r in stock_overview() if r["status"] != "ok" and (not ids or r["id"] in ids)]
@@ -1101,18 +1256,20 @@ def panel_action(b: dict) -> dict:
             vals = (name, (b.get("brand") or "").strip(), (b.get("unit") or "ud").strip() or "ud", _f(b.get("min_stock")),
                     _f(b.get("cost")), _f(b.get("price")))
             cat = (b.get("category") or "").strip()
+            size, size_unit = _f(b.get("size")), ((b.get("size_unit") or "ml").strip() or "ml")
             if b.get("id"):
                 p = q1("SELECT * FROM products WHERE id=?", (int(b["id"]),))
                 if not p:
                     return {"ok": False, "msg": "No encuentro ese producto."}
-                run("UPDATE products SET name=?, brand=?, unit=?, min_stock=?, cost=?, price=?, category=? WHERE id=?",
-                    vals + (cat, p["id"]))
+                run("UPDATE products SET name=?, brand=?, unit=?, min_stock=?, cost=?, price=?, category=?, size=?, size_unit=? WHERE id=?",
+                    vals + (cat, size, size_unit, p["id"]))
                 new_stock = _f(b.get("stock"), p["stock"])
                 if new_stock != p["stock"]:
                     move_stock(p, new_stock - p["stock"], "ajuste", "pantalla")
                 return {"ok": True, "msg": f"{name} guardado."}
-            add_product(name, brand=vals[1], category=cat, stock=_f(b.get("stock")), min_stock=vals[3], cost=vals[4], price=vals[5],
-                        unit=vals[2], supplier=(b.get("supplier") or "").strip())
+            np_ = add_product(name, brand=vals[1], category=cat, stock=_f(b.get("stock")), min_stock=vals[3], cost=vals[4], price=vals[5],
+                              unit=vals[2], supplier=(b.get("supplier") or "").strip())
+            run("UPDATE products SET size=?, size_unit=? WHERE id=?", (size, size_unit, np_["id"]))
             return {"ok": True, "msg": f"{name} añadido al inventario."}
         if a == "hours_save":
             hours = {}
@@ -1237,10 +1394,35 @@ def start():
 
 
 # ───────────────────────── voice tool ─────────────────────────
+DIAS_LARGOS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+
+
 def salon_tool(parameters: dict, player=None, speak=None) -> str:
+    """Every answer starts with the real date and time: Lumi runs for days and its own idea of «today» can go stale."""
+    now = datetime.now()
+    res = _salon_tool(parameters, player, speak)
+    return f"[Ahora: {DIAS_LARGOS[now.weekday()]} {now:%d/%m/%Y %H:%M}. «Hoy» = {now:%Y-%m-%d}] " + str(res)
+
+
+def _salon_tool(parameters: dict, player=None, speak=None) -> str:
     a = parameters or {}
     act = (a.get("action") or "today").lower()
     try:
+        if act in ("edit", "edit_appointment", "update_appointment"):
+            ap = _find_appointment(a.get("client", ""), a.get("when", ""), a.get("id"))
+            if not ap:
+                return "No encuentro esa cita."
+            nd = nt = ""
+            if a.get("new_when"):
+                d = parse_dt(a["new_when"])
+                if not d:
+                    return "No entiendo la nueva fecha y hora."
+                nd, nt = d.date().isoformat(), d.strftime("%H:%M")
+            ok, msg = edit_appointment(ap["id"], client=a.get("new_client", ""), phone=a.get("phone", ""),
+                                       service=a.get("service", ""), day_s=nd, time_s=nt,
+                                       staff=a.get("staff") if a.get("staff") else None,
+                                       notes=a.get("notes") if a.get("notes") else None, price=a.get("price"))
+            return msg
         if act in ("week_report", "weekly", "semana"):
             return week_report()
         if act in ("today", "agenda"):
@@ -1288,8 +1470,11 @@ def salon_tool(parameters: dict, player=None, speak=None) -> str:
             if not p:
                 return f"No encuentro «{a.get('product')}» en el inventario."
             qty = float(a.get("qty") or 1) * (1 if act == "stock_in" else -1)
+            if (a.get("unit") or "").lower() in ("ml", "g", "gr", "gramos", "mililitros", "cl", "l", "litro", "litros") and float(p.get("size") or 0) > 0:
+                mult = {"cl": 10, "l": 1000, "litro": 1000, "litros": 1000}.get(a["unit"].lower(), 1)
+                qty = qty * mult / float(p["size"])
             p = move_stock(p, qty, "entrada" if qty > 0 else "uso")
-            return f"{p['brand']} {p['name']}: ahora quedan {p['stock']:g} {p['unit']}.".replace("  ", " ") + \
+            return f"{p['brand']} {p['name']}: ahora quedan {qty_text(p)}.".replace("  ", " ") + \
                 (" ⚠ Por debajo del mínimo." if p["stock"] <= p["min_stock"] else "")
         if act == "inventory":
             if a.get("product"):
@@ -1360,7 +1545,10 @@ TOOL_DECLARATION = {
         "stock in/use, low stock & order list, which products each service uses), charging (cash/card/transfer, tips, "
         "retail products) and reports (day/week/month cash, by staff with commissions, top services). "
         "For 'when' always send an exact local date and time 'YYYY-MM-DD HH:MM' (resolve 'mañana a las 5' yourself). "
-        "action: today | book | free_slots | move | cancel | noshow | client | add_client | update_client | add_staff | "
+        "Appointments are THE salon's agenda: «¿qué tengo hoy?», «¿hay citas?», «¿qué hay programado?» → action=today (date "
+        "empty = today; the answer starts with the real current date, trust it over your own idea of the date). "
+        "action: today | book | free_slots | move | edit (change an existing appointment: find it by client/when/id and "
+        "send only what changes: new_when, service, staff, new_client, notes, price) | cancel | noshow | client | add_client | update_client | add_staff | "
         "set_service | services | add_product | stock_in | stock_use | inventory (summary, or one product) | "
         "stock_have (what we have) | stock_missing / low_stock (what's missing + order list) | stock_out (sold out) | "
         "stock_left (how much is left of 'product' and how long it lasts) | stock_moves | stock_receive (order arrived: "
@@ -1376,6 +1564,8 @@ TOOL_DECLARATION = {
             "service": {"type": "STRING", "description": "Service name, e.g. corte mujer, tinte, mechas"},
             "staff": {"type": "STRING", "description": "Hairdresser / staff name"},
             "when": {"type": "STRING", "description": "Exact date and time YYYY-MM-DD HH:MM"},
+            "new_when": {"type": "STRING", "description": "For edit/move: the new date and time YYYY-MM-DD HH:MM"},
+            "new_client": {"type": "STRING", "description": "For edit: the new client name if it changes"},
             "date": {"type": "STRING", "description": "Day YYYY-MM-DD (or hoy / mañana) for agenda and free slots"},
             "id": {"type": "INTEGER", "description": "Appointment id if known"},
             "notes": {"type": "STRING", "description": "Notes for the appointment or client"},

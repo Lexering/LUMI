@@ -87,6 +87,28 @@
   .qty b { min-width: 42px; text-align: center; font-weight: 500; }
   .tag { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid rgba(255,138,138,.45); color: #ffb3b3; margin-left: 6px; }
   .empty { color: var(--dim); padding: 6px 0; }
+  [hidden] { display: none !important; }
+  .cal-box { padding-bottom: 14px; } .cal-box .daybar { margin-bottom: 12px; }
+  .cal-total { color: var(--dim); font-size: 13px; margin-right: 6px; }
+  .cal { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
+  .cal .wd { font-size: 11px; letter-spacing: .16em; text-transform: uppercase; color: var(--dim); text-align: center; padding: 2px 0 4px; }
+  .cal .day { min-height: 74px; border-radius: 12px; border: 1px solid var(--line); background: rgba(0,0,0,.14); padding: 7px 8px; cursor: pointer;
+              text-align: left; color: var(--cream); font: 14px var(--sans); display: flex; flex-direction: column; gap: 3px; }
+  .cal .day:hover { border-color: var(--rose); }
+  .cal .day .n { font: 500 19px var(--serif); line-height: 1; }
+  .cal .day .c { font-size: 12px; color: var(--dim); }
+  .cal .day.has { background: rgba(201,192,143,.10); border-color: rgba(201,192,143,.32); }
+  .cal .day.has .c { color: var(--rose); font-weight: 500; }
+  .cal .day .who { font-size: 11px; color: var(--text); opacity: .8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cal .day.closed { opacity: .45; } .cal .day.past { opacity: .6; } .cal .day.past.has { opacity: .8; }
+  .cal .day.today { box-shadow: inset 0 0 0 1px var(--gold); } .cal .day.today .n { color: var(--gold); }
+  .cal .day.sel { background: var(--rose); border-color: var(--rose); color: #1b2012; opacity: 1; }
+  .cal .day.sel .c, .cal .day.sel .who, .cal .day.sel .n { color: #1b2012; }
+  .cal .blank { min-height: 74px; }
+  @media (max-width: 760px) { .cal .day { min-height: 58px; padding: 5px; } .cal .day .who { display: none; } }
+  .ed-grid { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px 10px; padding: 10px 0 4px; }
+  .ed-grid label { margin-top: 6px; } .ed-grid .full { grid-column: 1 / -1; } .ed-grid .btns { grid-column: 1 / -1; margin-top: 8px; }
+  @media (max-width: 760px) { .ed-grid { grid-template-columns: 1fr 1fr; } }
   .stats.st6 { grid-template-columns: repeat(6, 1fr); }
   .stat.warn .n { color: var(--amber); } .stat.bad .n { color: var(--red); } .stat.good .n { color: var(--ok); }
   .stat[data-v] { cursor: pointer; } .stat[data-v]:hover { border-color: var(--rose); }
@@ -140,12 +162,21 @@
 <main>
   <!-- ───────── AGENDA ───────── -->
   <section class="tab" id="tab-agenda">
-    <div class="daybar">
-      <button class="b sm" id="d-prev" type="button">‹</button>
-      <button class="b sm" id="d-today" type="button">Hoy</button>
-      <button class="b sm" id="d-next" type="button">›</button>
+    <div class="box cal-box">
+      <div class="daybar">
+        <button class="b sm" id="m-prev" type="button" aria-label="Mes anterior">‹</button>
+        <div class="lbl" id="m-label"></div>
+        <span id="m-total" class="cal-total"></span>
+        <button class="b sm" id="d-today" type="button">Hoy</button>
+        <button class="b sm" id="m-next" type="button" aria-label="Mes siguiente">›</button>
+      </div>
+      <div class="cal" id="cal" role="grid" aria-label="Calendario de citas"></div>
+    </div>
+    <div class="daybar" style="margin-top:18px">
+      <button class="b sm" id="d-prev" type="button" aria-label="Día anterior">‹</button>
       <div class="lbl" id="d-label"></div>
-      <input type="date" id="d-pick" style="width:auto">
+      <button class="b sm" id="d-next" type="button" aria-label="Día siguiente">›</button>
+      <input type="date" id="d-pick" style="width:auto" aria-label="Elegir fecha">
     </div>
     <div class="grid">
       <div>
@@ -247,7 +278,8 @@
               <div><label for="m-type">Tipo</label>
                 <select id="m-type"><option value="entrada">Entrada (llega)</option><option value="uso">Uso en el salón</option>
                   <option value="venta">Venta a clienta</option><option value="rotura">Rotura / caducado</option><option value="ajuste">Recuento (cantidad exacta)</option></select></div>
-              <div><label for="m-qty" id="m-qty-l">Cantidad</label><input id="m-qty" inputmode="decimal" value="1" required></div>
+              <div><label for="m-qty" id="m-qty-l">Cantidad</label>
+                <div style="display:flex;gap:6px"><input id="m-qty" inputmode="decimal" value="1" required><select id="m-u" style="width:92px" aria-label="Medida"><option value="ud">ud</option></select></div></div>
             </div>
             <div class="btns"><button class="b pri" type="submit">Guardar movimiento</button></div>
           </form>
@@ -270,9 +302,14 @@
               <div><label for="p-cat-in">Categoría</label><input id="p-cat-in" list="p-cats" placeholder="Tintes, champús…"><datalist id="p-cats"></datalist></div>
             </div>
             <div class="row2">
-              <div><label for="p-stock">Cantidad</label><input id="p-stock" inputmode="decimal" value="0"></div>
-              <div><label for="p-unit">Unidad</label><input id="p-unit" value="ud"></div>
+              <div><label for="p-stock">Cantidad (unidades)</label><input id="p-stock" inputmode="decimal" value="0"></div>
+              <div><label for="p-unit">Unidad</label><input id="p-unit" value="ud" list="p-units"><datalist id="p-units"><option value="ud"><option value="bote"><option value="tubo"><option value="botella"><option value="caja"></datalist></div>
             </div>
+            <div class="row2">
+              <div><label for="p-size">Contenido de cada unidad</label><input id="p-size" inputmode="decimal" placeholder="p. ej. 1000"></div>
+              <div><label for="p-size-u">Medida</label><select id="p-size-u"><option value="ml">ml</option><option value="g">g</option></select></div>
+            </div>
+            <div class="hint" style="margin-top:4px">Para líquidos y cremas: con el contenido, Lumi cuenta cuántos ml o g quedan.</div>
             <div class="row2">
               <div><label for="p-min">Mínimo (avisar)</label><input id="p-min" inputmode="decimal" value="1"></div>
               <div><label for="p-supplier">Proveedor</label><input id="p-supplier"></div>
@@ -364,6 +401,15 @@
             <div><label>Comisión %</label><input id="tm-com" inputmode="decimal" placeholder="0"></div>
             <button class="b pri" type="submit">Añadir</button>
           </form>
+        </div>
+        <div class="box" style="margin-top:16px">
+          <h3>Imágenes gratis (Hugging Face)</h3>
+          <div id="hf-info" class="hint" style="margin:0 0 8px">…</div>
+          <form id="hf-form" style="display:flex;gap:8px" autocomplete="off">
+            <input id="hf-tok" type="password" placeholder="hf_…" aria-label="Token de Hugging Face" style="flex:1">
+            <button class="b pri" type="submit">Guardar</button>
+          </form>
+          <div class="hint">Cree un token gratis en huggingface.co → Settings → Access Tokens (tipo «Read») y péguelo aquí.</div>
         </div>
         <div class="box" style="margin-top:16px">
           <h3>Actualizaciones</h3>
@@ -470,8 +516,32 @@
   let day = params.get("date") || iso(new Date()), wantTime = params.get("time") || "", dayData = null;
   function shift(n) { const d = new Date(day + "T12:00"); d.setDate(d.getDate() + n); day = iso(d); wantTime = ""; loadDay(); }
   $("d-prev").onclick = () => shift(-1); $("d-next").onclick = () => shift(1);
-  $("d-today").onclick = () => { day = iso(new Date()); wantTime = ""; loadDay(); };
+  $("d-today").onclick = () => { day = iso(new Date()); calMonth = day.slice(0, 7); wantTime = ""; loadDay(); };
   $("d-pick").onchange = e => { if (e.target.value) { day = e.target.value; wantTime = ""; loadDay(); } };
+
+  // ── month calendar: every day, and under each one whether it has appointments ──
+  let calMonth = day.slice(0, 7), calData = null;
+  const WD = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
+  function monthShift(n) { const d = new Date(calMonth + "-15T12:00"); d.setMonth(d.getMonth() + n); calMonth = iso(d).slice(0, 7); loadCal(); }
+  $("m-prev").onclick = () => monthShift(-1); $("m-next").onclick = () => monthShift(1);
+  async function loadCal() {
+    let d; try { d = await get(`/salon_panel?kind=month&date=${calMonth}`); } catch { return; }
+    calData = d; renderCal();
+  }
+  function renderCal() {
+    const d = calData; if (!d) return;
+    $("m-label").textContent = d.label; $("m-label").style.textTransform = "capitalize";
+    $("m-total").textContent = d.total ? `${d.total} cita${d.total === 1 ? "" : "s"} este mes` : "Sin citas este mes";
+    let html = WD.map(w => `<div class="wd">${w}</div>`).join("") + `<div class="blank"></div>`.repeat(d.first_weekday);
+    html += d.days.map(x => {
+      const num = +x.date.slice(8), cls = ["day", x.n ? "has" : "", x.closed ? "closed" : "", x.date < d.today ? "past" : "", x.date === d.today ? "today" : "", x.date === day ? "sel" : ""].filter(Boolean).join(" ");
+      const c = x.n ? `${x.n} cita${x.n === 1 ? "" : "s"}` : x.closed ? "Cerrado" : "Sin citas";
+      return `<button type="button" class="${cls}" data-d="${x.date}" aria-label="${num}: ${c}"><span class="n">${num}</span><span class="c">${c}</span>
+        ${x.names.slice(0, 2).map(w => `<span class="who">${esc(w)}</span>`).join("")}</button>`;
+    }).join("");
+    $("cal").innerHTML = html;
+    $("cal").querySelectorAll(".day").forEach(b => b.onclick = () => { day = b.dataset.d; wantTime = ""; loadDay(); });
+  }
 
   function pickTime(t) {
     wantTime = t; $("f-time").value = t;
@@ -479,6 +549,7 @@
     $("f-client").focus();
   }
   async function loadDay() {
+    if (day.slice(0, 7) !== calMonth || !calData) { calMonth = day.slice(0, 7); loadCal(); } else renderCal();
     let d; try { d = await get(`/salon_panel?kind=day&date=${day}`); } catch { toast("Lumi no responde", true); return; }
     dayData = d; $("d-label").textContent = d.label === undefined ? day : d.label; $("d-pick").value = d.date;
     $("d-hours").textContent = d.closed ? "Cerrado" : `${d.open}–${d.close}`;
@@ -498,15 +569,42 @@
         <div><div class="c">${esc(a.client || "—")}</div><div class="s">${esc(a.service)}${a.staff ? " · " + esc(a.staff) : ""} · ${money(a.price)}
           ${a.allergies ? `<span class="al"> · ⚠ ${esc(a.allergies)}</span>` : ""}${a.status === "done" ? " · cobrada" : a.status === "noshow" ? " · no vino" : ""}</div></div>
         <div class="acts">${a.status === "done" || a.status === "noshow" ? "" : `<button class="b sm" data-do="charge">Cobrar</button>
+          <button class="b sm" data-do="edit">Editar</button>
           <button class="b sm danger" data-do="cancel">Anular</button>`}</div>
+        ${a.notes ? `<div class="s" style="grid-column:2/-1">📝 ${esc(a.notes)}</div>` : ""}
       </div>`).join("");
     box.querySelectorAll(".appt").forEach(row => {
       const a = list.find(x => x.id == row.dataset.id);
       row.querySelectorAll("[data-do]").forEach(btn => btn.onclick = async () => {
-        if (btn.dataset.do === "cancel") { if (!armed(btn)) return; const r = await act({ action: "cancel", id: a.id }); if (r.ok) loadDay(); }
+        if (btn.dataset.do === "cancel") { if (!armed(btn)) return; const r = await act({ action: "cancel", id: a.id }); if (r.ok) { loadDay(); loadCal(); } }
+        else if (btn.dataset.do === "edit") editForm(row, a);
         else chargeForm(row, a, loadDay);
       });
     });
+  }
+  function editForm(row, a) {
+    if (row.querySelector(".ed-grid")) return;
+    row.querySelector(".inline")?.remove();
+    const f = document.createElement("div"); f.className = "ed-grid";
+    const svcOpts = meta.services.map(s => `<option value="${esc(s.name)}" ${s.name === a.service ? "selected" : ""}>${esc(s.name)} · ${s.min} min · ${money(s.price)}</option>`).join("");
+    f.innerHTML = `<div><label>Día</label><input type="date" class="e-date" value="${day}"></div>
+      <div><label>Hora</label><input type="time" class="e-time" step="300" value="${a.t}"></div>
+      <div><label>Profesional</label><select class="e-staff"><option value="">Sin asignar</option>${meta.staff.map(s => `<option ${s.name === a.staff ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select></div>
+      <div><label>Clienta / cliente</label><input class="e-client" list="clients" value="${esc(a.client)}"></div>
+      <div><label>Teléfono</label><input class="e-phone" inputmode="tel" value="${esc(a.phone)}"></div>
+      <div><label>Precio (£)</label><input class="e-price" inputmode="decimal" value="${a.price ?? ""}"></div>
+      <div class="full"><label>Servicio</label><select class="e-svc">${a.service && !meta.services.some(s => s.name === a.service) ? `<option selected>${esc(a.service)}</option>` : ""}${svcOpts}</select></div>
+      <div class="full"><label>Notas</label><input class="e-notes" value="${esc(a.notes)}"></div>
+      <div class="btns"><button class="b pri sm" type="button">Guardar cambios</button><button class="b sm" type="button">Cancelar</button></div>`;
+    row.appendChild(f);
+    const [ok, no] = f.querySelectorAll(".btns button"), v = c => f.querySelector(c).value;
+    no.onclick = () => f.remove();
+    f.querySelector(".e-svc").onchange = () => { const s = meta.services.find(x => x.name === v(".e-svc")); if (s) f.querySelector(".e-price").value = s.price; };
+    ok.onclick = async () => {
+      const r = await act({ action: "appt_edit", id: a.id, date: v(".e-date"), time: v(".e-time"), staff: v(".e-staff"), client: v(".e-client"),
+                            phone: v(".e-phone"), price: v(".e-price"), service: v(".e-svc") === a.service ? "" : v(".e-svc"), notes: v(".e-notes") });
+      if (r.ok) { if (v(".e-date") !== day) day = v(".e-date"); loadDay(); loadCal(); loadMeta(); }
+    };
   }
   function chargeForm(row, a, after) {
     if (row.querySelector(".inline")) return;
@@ -529,7 +627,7 @@
     if (!$("f-service").value) { toast("Elija un servicio de la lista", true); $("f-service-q").focus(); return; }
     const r = await act({ action: "book", date: day, time: $("f-time").value, client: $("f-client").value, phone: $("f-phone").value,
                           service: $("f-service").value, staff: $("f-staff").value, notes: $("f-notes").value });
-    if (r.ok) { ["f-client", "f-phone", "f-notes", "f-service", "f-service-q"].forEach(i => $(i).value = ""); wantTime = ""; loadDay(); loadMeta(); refreshDesktop(); }
+    if (r.ok) { ["f-client", "f-phone", "f-notes", "f-service", "f-service-q"].forEach(i => $(i).value = ""); wantTime = ""; loadDay(); loadCal(); loadMeta(); refreshDesktop(); }
   };
   $("f-voice").onclick = async () => {
     const t = $("f-time").value, lbl = dayData ? dayData.label : day;
@@ -594,6 +692,9 @@
   let stock = [], stockData = null;
   let pView = ["all", "have", "missing", "out"].includes(params.get("item")) && params.get("tab") === "stock" ? params.get("item") : "all";
   const fmtQ = n => (Math.round(n * 100) / 100).toString().replace(".", ",");
+  const fmtBig = n => Math.round(n).toLocaleString("es-ES");
+  const qtyHtml = i => i.size > 0 ? `${fmtBig(i.stock * i.size)} ${esc(i.size_unit)}<small style="display:block;color:var(--dim);font-weight:400;font-size:11.5px">${fmtQ(i.stock)} × ${fmtQ(i.size)} ${esc(i.size_unit)}</small>` : `${fmtQ(i.stock)} ${esc(i.unit)}`;
+  const qtyTxt = i => i.size > 0 ? `${fmtBig(i.stock * i.size)} ${i.size_unit}` : `${fmtQ(i.stock)} ${i.unit}`;
   const STATUS = { ok: ["en stock", "ok"], low: ["bajo mínimo", "warn"], out: ["agotado", ""] };
   const REASON = { entrada: "Entrada", pedido: "Pedido recibido", alta: "Alta", uso: "Uso", servicio: "Servicio", venta: "Venta", rotura: "Rotura", ajuste: "Recuento" };
   async function loadStock() {
@@ -611,8 +712,9 @@
     cat.value = d.cats.includes(cv) ? cv : "";
     $("p-cats").innerHTML = d.cats.map(c => `<option value="${esc(c)}">`).join("");
     const mp = $("m-prod"), mv = mp.value;
-    mp.innerHTML = d.items.length ? d.items.map(i => `<option value="${i.id}">${esc(i.name)} · quedan ${fmtQ(i.stock)} ${esc(i.unit)}</option>`).join("") : `<option value="">(sin productos)</option>`;
+    mp.innerHTML = d.items.length ? d.items.map(i => `<option value="${i.id}">${esc(i.name)} · quedan ${esc(qtyTxt(i))}</option>`).join("") : `<option value="">(sin productos)</option>`;
     if (mv && d.items.some(i => i.id == mv)) mp.value = mv;
+    movUnits();
     renderStock(); renderOrder(); renderMoves();
   }
   function setView(v) {
@@ -636,11 +738,11 @@
       ${rows.map(i => `<tr data-id="${i.id}" class="${i.status === "ok" ? "" : i.status === "low" ? "low" : "low out"}">
         <td>${esc(i.name)} <span class="tag ${STATUS[i.status][1]}">${STATUS[i.status][0]}</span>
           <div class="sub2">${[i.category, i.supplier, i.last_in ? "última entrada " + i.last_in.split("-").reverse().join("/") : ""].filter(Boolean).map(esc).join(" · ")}</div></td>
-        <td><span class="qty"><button type="button" data-d="-1" aria-label="Quitar uno">−</button><b>${fmtQ(i.stock)} ${esc(i.unit)}</b><button type="button" data-d="1" aria-label="Añadir uno">+</button></span>
+        <td><span class="qty"><button type="button" data-d="-1" aria-label="Quitar uno">−</button><b>${qtyHtml(i)}</b><button type="button" data-d="1" aria-label="Añadir uno">+</button></span>
           <span class="lvl ${i.status === "ok" ? "" : i.status}" title="Nivel respecto a lo normal (el doble del mínimo)"><i style="width:${Math.max(i.stock > 0 ? 4 : 0, Math.round(i.pct * 100))}%"></i></span></td>
         <td class="r">${fmtQ(i.min)}</td>
-        <td class="r">${i.used30 ? fmtQ(i.used30) : "—"}</td>
-        <td class="r">${i.days_left == null ? "—" : i.days_left > 365 ? "+1 año" : i.days_left + " d"}</td>
+        <td class="r" style="white-space:nowrap">${i.used30 ? (i.size > 0 ? fmtBig(i.used30 * i.size) + " " + esc(i.size_unit) : fmtQ(i.used30)) : "—"}</td>
+        <td class="r" style="white-space:nowrap">${i.days_left == null ? "—" : i.days_left > 365 ? "+1 año" : i.days_left + " d"}</td>
         <td class="r" style="white-space:nowrap"><button class="b sm" data-do="mov">Mover</button> <button class="b sm" data-do="edit">Editar</button> <button class="b sm danger" data-do="del">Quitar</button></td></tr>`).join("")}</table>
       <div class="hint">«Gasto/mes» y «Dura» se calculan con lo usado y vendido en los últimos 30 días.</div>`
       : `<div class="empty">${emptyMsg}</div>`;
@@ -661,30 +763,38 @@
     const by = orderGroups(), n = Object.values(by).reduce((a, l) => a + l.length, 0);
     $("o-n").hidden = !n; $("o-n").textContent = n; $("o-btns").hidden = !n;
     $("o-list").innerHTML = n ? `<div class="ord">${Object.entries(by).map(([s, l]) => `<div class="sup">${esc(s)}</div>` +
-      l.map(i => `<div class="it"><span>${esc(i.name)}</span><span>pedir <b>${fmtQ(i.need)}</b> ${esc(i.unit)} <small>(quedan ${fmtQ(i.stock)})</small></span></div>`).join("")).join("")}</div>`
+      l.map(i => `<div class="it"><span>${esc(i.name)}</span><span>pedir <b>${fmtQ(Math.ceil(i.need))}</b> ${esc(i.unit)} <small>(quedan ${esc(qtyTxt(i))})</small></span></div>`).join("")).join("")}</div>`
       : `<div class="empty">No hace falta pedir nada.</div>`;
   }
   function renderMoves() {
     const m = stockData.moves;
     $("p-moves").innerHTML = m.length ? m.slice(0, 15).map(x => `<div class="mv"><div>${esc(x.name)}<small>${esc(x.d.slice(8, 10) + "/" + x.d.slice(5, 7) + " " + x.d.slice(11))} · ${esc(REASON[x.reason] || x.reason)}</small></div>
-      <span class="q ${x.qty > 0 ? "in" : "outq"}">${x.qty > 0 ? "+" : ""}${fmtQ(x.qty)} ${esc(x.unit)}</span>
+      <span class="q ${x.qty > 0 ? "in" : "outq"}">${x.qty > 0 ? "+" : ""}${x.size > 0 ? fmtBig(x.qty * x.size) + " " + esc(x.size_unit) : fmtQ(x.qty) + " " + esc(x.unit)}</span>
       <button class="b sm danger" type="button" data-undo="${x.id}" title="Deshacer este movimiento">Deshacer</button></div>`).join("")
       : `<div class="empty">Todavía no hay movimientos.</div>`;
     document.querySelectorAll("#p-moves [data-undo]").forEach(b => b.onclick = async e => { if (!armed(e.target)) return; const r = await act({ action: "stock_move_delete", id: +b.dataset.undo }); if (r.ok) loadStock(); });
   }
+  function movUnits() {
+    const i = stock.find(x => x.id == $("m-prod").value), u = $("m-u"), keep = u.value;
+    u.innerHTML = `<option value="ud">${esc(i ? i.unit || "ud" : "ud")}</option>` + (i && i.size > 0 ? `<option value="size">${esc(i.size_unit)}</option>` : "");
+    u.value = i && i.size > 0 && keep === "size" ? "size" : "ud";
+  }
+  $("m-prod").onchange = movUnits;
   $("m-type").onchange = () => { $("m-qty-l").textContent = $("m-type").value === "ajuste" ? "Cantidad que hay ahora" : "Cantidad"; };
   $("mov").onsubmit = async e => {
     e.preventDefault();
     const i = stock.find(x => x.id == $("m-prod").value); if (!i) return;
     const type = $("m-type").value, n = parseFloat(($("m-qty").value || "").replace(",", "."));
     if (isNaN(n)) { toast("Pon una cantidad", true); return; }
-    const delta = type === "ajuste" ? n - i.stock : n;
-    if (type === "ajuste" && !delta) { toast("La cantidad ya es esa"); return; }
-    const r = await act({ action: "stock_adjust", id: i.id, delta, reason: type });
+    const inSize = $("m-u").value === "size" && i.size > 0;
+    const cur = inSize ? i.stock * i.size : i.stock;
+    const delta = type === "ajuste" ? n - cur : n;
+    if (type === "ajuste" && Math.abs(delta) < 1e-9) { toast("La cantidad ya es esa"); return; }
+    const r = await act({ action: "stock_adjust", id: i.id, delta, reason: type, in_size: inSize });
     if (r.ok) { $("m-qty").value = "1"; loadStock(); }
   };
   $("o-copy").onclick = async () => {
-    const txt = "Pedido\n" + Object.entries(orderGroups()).map(([s, l]) => s + ":\n" + l.map(i => `- ${i.name}: ${fmtQ(i.need)} ${i.unit}`).join("\n")).join("\n\n");
+    const txt = "Pedido\n" + Object.entries(orderGroups()).map(([s, l]) => s + ":\n" + l.map(i => `- ${i.name}: ${fmtQ(Math.ceil(i.need))} ${i.unit}` + (i.size > 0 ? ` de ${fmtQ(i.size)} ${i.size_unit}` : "")).join("\n")).join("\n\n");
     try { await navigator.clipboard.writeText(txt); toast("Lista copiada"); }
     catch { const t = document.createElement("textarea"); t.value = txt; document.body.appendChild(t); t.select(); document.execCommand("copy"); t.remove(); toast("Lista copiada"); }
   };
@@ -692,7 +802,7 @@
   function editProduct(i) {
     $("p-form-title").textContent = i ? "Editar producto" : "Añadir producto"; $("p-save").textContent = i ? "Guardar" : "Añadir"; $("p-new").hidden = !i;
     $("p-id").value = i ? i.id : ""; $("p-name").value = i ? i.pname : ""; $("p-brand").value = i ? i.brand : ""; $("p-unit").value = i ? i.unit : "ud";
-    $("p-cat-in").value = i ? i.category : "";
+    $("p-cat-in").value = i ? i.category : ""; $("p-size").value = i && i.size ? i.size : ""; $("p-size-u").value = i ? (i.size_unit || "ml") : "ml";
     $("p-stock").value = i ? i.stock : 0; $("p-min").value = i ? i.min : 1; $("p-cost").value = i ? (i.cost || "") : ""; $("p-price").value = i ? (i.price || "") : "";
     $("p-supplier").value = i ? i.supplier : ""; $("p-supplier").disabled = !!i; if (i) { $("p-name").focus(); $("prod").scrollIntoView({ behavior: "smooth", block: "center" }); }
   }
@@ -700,7 +810,7 @@
   $("prod").onsubmit = async e => {
     e.preventDefault();
     const r = await act({ action: "product_save", id: $("p-id").value, name: $("p-name").value, brand: $("p-brand").value, unit: $("p-unit").value,
-                          category: $("p-cat-in").value, stock: $("p-stock").value, min_stock: $("p-min").value, cost: $("p-cost").value,
+                          category: $("p-cat-in").value, size: $("p-size").value, size_unit: $("p-size-u").value, stock: $("p-stock").value, min_stock: $("p-min").value, cost: $("p-cost").value,
                           price: $("p-price").value, supplier: $("p-supplier").value });
     if (r.ok) { editProduct(null); loadStock(); }
   };
@@ -717,7 +827,13 @@
     toast("Buscando actualización…"); let n = 0;
     const iv = setInterval(async () => { const s = await updStatus(); if (++n > 60 || (s && !s.checking && n > 2)) clearInterval(iv); }, 2000);
   };
-  async function loadSettings() { updStatus(); await loadMeta(); renderServices(); renderHours(); renderTeam(); renderMethods(); }
+  async function loadSettings() { updStatus(); await loadMeta(); renderServices(); renderHours(); renderTeam(); renderMethods(); renderHf(); }
+  function renderHf() {
+    const h = meta.hf || {};
+    $("hf-info").innerHTML = h.set ? `<span style="color:var(--ok)">✓ Configurado</span> (${esc(h.hint)}). Lumi crea imágenes gratis con Hugging Face.`
+      : `<span style="color:var(--amber)">No configurado.</span> Sin él, Lumi usa ${h.gemini_image ? "la clave de imágenes de Gemini" : "un servicio gratuito más lento"}.`;
+  }
+  $("hf-form").onsubmit = async e => { e.preventDefault(); const r = await act({ action: "hf_save", token: $("hf-tok").value }); if (r.ok) { $("hf-tok").value = ""; await loadMeta(); renderHf(); } };
   function renderServices() {
     const words = norm($("sv-q").value).split(/\s+/).filter(Boolean);
     const list = meta.services.filter(s => words.every(w => norm(s.name + " " + s.cat).includes(w)));
