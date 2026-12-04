@@ -1102,7 +1102,8 @@ def hf_status() -> dict:
         cfg = {}
     tok = (cfg.get("huggingface_token") or cfg.get("hf_token") or "").strip()
     return {"set": bool(tok), "hint": (tok[:5] + "…" + tok[-4:]) if len(tok) > 12 else "",
-            "gemini_image": bool((cfg.get("gemini_image_key") or "").strip())}
+            "gemini_image": bool((cfg.get("gemini_image_key") or "").strip()),
+            "openai": bool((cfg.get("openai_api_key") or "").strip())}
 
 
 def panel_meta() -> dict:
@@ -1183,6 +1184,19 @@ def panel_action(b: dict) -> dict:
             if a == "tg_unlink":
                 return telegram_link.unlink()
             return {"ok": True, **telegram_link.status()}
+        if a == "openai_key_save":
+            k = (b.get("key") or "").strip()
+            if k and not k.startswith("sk-"):
+                return {"ok": False, "msg": "Las claves de OpenAI empiezan por sk-"}
+            path = _keys_path()
+            try:
+                cfg = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+            except Exception:
+                cfg = {}
+            cfg["openai_api_key"] = k
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+            return {"ok": True, "msg": "Clave de OpenAI guardada: Lumi creará las fotos con el motor de ChatGPT." if k else "Clave de OpenAI borrada."}
         if a == "img_key_save":
             k = (b.get("key") or "").strip()
             if k and not k.startswith("AIza"):

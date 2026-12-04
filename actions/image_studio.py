@@ -169,8 +169,98 @@ def _extract(resp) -> tuple[bytes | None, str]:
     return img, " ".join(t for t in text if t)
 
 
+# ═══════════════════════════ OPENAI (ChatGPT) ═══════════════════════════
+OPENAI_MODELS = ["gpt-image-2.6-sunburst", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare", "gpt-image-2"]
+OPENAI_QUALITY = "high"
+_openai_ok: str | None = None
+
+
+def _openai_key() -> str:
+    try:
+        cfg = json.loads((documents._base_dir() / "config" / "api_keys.json").read_text(encoding="utf-8-sig"))
+        return (cfg.get("openai_api_key") or "").strip()
+    except Exception:
+        return ""
+
+
+def _openai_size(aspect: str | None) -> str:
+    a = aspect or "1:1"
+    try:
+        w, h = (float(x) for x in a.split(":"))
+    except Exception:
+        w, h = 1, 1
+    return "1536x1024" if w / h > 1.15 else ("1024x1536" if h / w > 1.15 else "1024x1024")
+
+
+def openai_image(prompt: str, aspect: str | None = "1:1", source: bytes | None = None,
+                 source_mime: str = "image/png") -> tuple[bytes, str, str]:
+    """Same image engine as ChatGPT (OpenAI Images API). Needs an OpenAI API key with credit."""
+    import base64
+    import requests
+    global _openai_ok
+    key = _openai_key()
+    if not key:
+        raise RuntimeError("sin clave de OpenAI")
+    hdr = {"Authorization": f"Bearer {key}"}
+    models = ([_openai_ok] if _openai_ok else []) + [m for m in OPENAI_MODELS if m != _openai_ok]
+    last = ""
+    for model in models:
+        try:
+            if source:
+                ext = "jpg" if "jpeg" in source_mime else "png"
+                r = requests.post("https://api.openai.com/v1/images/edits", headers=hdr, timeout=240,
+                                  data={"model": model, "prompt": prompt, "size": _openai_size(aspect), "quality": OPENAI_QUALITY},
+                                  files={"image[]": (f"foto.{ext}", source, source_mime)})
+            else:
+                r = requests.post("https://api.openai.com/v1/images/generations", headers=hdr, timeout=240,
+                                  json={"model": model, "prompt": prompt, "size": _openai_size(aspect),
+                                        "quality": OPENAI_QUALITY, "n": 1})
+        except requests.RequestException as e:
+            last = f"sin conexión con OpenAI ({type(e).__name__})"
+            continue
+        try:
+            data = r.json()
+        except ValueError:
+            data = {}
+        if r.status_code == 200 and data.get("data"):
+            item = data["data"][0]
+            if item.get("b64_json"):
+                _openai_ok = model
+                return base64.b64decode(item["b64_json"]), "", model
+            if item.get("url"):
+                _openai_ok = model
+                return requests.get(item["url"], timeout=60).content, "", model
+        err = (data.get("error") or {}) if isinstance(data, dict) else {}
+        msg = err.get("message") or f"HTTP {r.status_code}"
+        code = (err.get("code") or "") + " " + (err.get("type") or "")
+        if r.status_code in (401, 403) and "model" not in msg.lower():
+            raise RuntimeError("la clave de OpenAI no es válida o no tiene permiso")
+        if "billing" in code or "insufficient_quota" in code or r.status_code == 429 and "quota" in msg.lower():
+            raise RuntimeError("la cuenta de OpenAI no tiene saldo (añade crédito en platform.openai.com)")
+        if "safety" in code or "moderation" in msg.lower() or "safety" in msg.lower():
+            raise RuntimeError("OpenAI ha rechazado esa imagen por sus normas")
+        last = f"{model}: {msg[:160]}"
+        if r.status_code in (400, 404) and ("model" in msg.lower() or "does not exist" in msg.lower()):
+            continue                     # model name not available: try the next one
+        if r.status_code >= 500:
+            continue
+        break
+    raise RuntimeError(f"OpenAI no pudo: {last}")
+
+
 def generate_image(prompt: str, aspect: str | None = "1:1", source: bytes | None = None,
                    source_mime: str = "image/png", client=None) -> tuple[bytes, str, str]:
+    """OpenAI (ChatGPT) first if there is a key, then Gemini."""
+    if _openai_key():
+        try:
+            return openai_image(prompt, aspect, source, source_mime)
+        except Exception as e:
+            print(f"[Lumi] Imagen: OpenAI no pudo ({e}); pruebo Gemini")
+    return _gemini_image(prompt, aspect, source, source_mime, client)
+
+
+def _gemini_image(prompt: str, aspect: str | None = "1:1", source: bytes | None = None,
+                  source_mime: str = "image/png", client=None) -> tuple[bytes, str, str]:
     """Devuelve (imagen, comentario del modelo, modelo usado)."""
     from google.genai import types
     client = client or _image_client()
@@ -490,7 +580,7 @@ def image_tool(parameters: dict, player=None, speak=None) -> str:
     except Exception as e:
         print(f"[Lumi] Imagen: Gemini no pudo ({e}); pruebo los servicios gratuitos")
         if src is not None or not FREE_FALLBACK:
-            extra = (" (Editar fotos solo funciona con Gemini; crear imágenes nuevas sí funciona gratis.)"
+            extra = (" (Editar fotos necesita la clave de OpenAI o la de Gemini; crear imágenes nuevas sí funciona gratis.)"
                      if src is not None else "")
             return f"No pude crear la imagen: {e}{extra}"
         try:
