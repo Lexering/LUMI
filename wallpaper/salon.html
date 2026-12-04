@@ -420,6 +420,11 @@
             <button class="b pri" type="submit">Guardar</button>
           </form>
           <div class="hint">Cree un token gratis en huggingface.co → Settings → Access Tokens (tipo «Read») y péguelo aquí.</div>
+          <label style="margin-top:14px">Fotos más realistas: clave de Google AI Studio con facturación (opcional, de pago)</label>
+          <form id="gk-form" style="display:flex;gap:8px" autocomplete="off">
+            <input id="gk-key" type="password" placeholder="AIza…" aria-label="Clave de Gemini para imágenes" style="flex:1">
+            <button class="b" type="submit">Guardar</button>
+          </form>
         </div>
         <div class="box" style="margin-top:16px">
           <h3>Actualizaciones</h3>
@@ -865,8 +870,10 @@
   function renderHf() {
     const h = meta.hf || {};
     $("hf-info").innerHTML = h.set ? `<span style="color:var(--ok)">✓ Configurado</span> (${esc(h.hint)}). Lumi crea imágenes gratis con Hugging Face.`
-      : `<span style="color:var(--amber)">No configurado.</span> Sin él, Lumi usa ${h.gemini_image ? "la clave de imágenes de Gemini" : "un servicio gratuito más lento"}.`;
+      : `<span style="color:var(--amber)">No configurado.</span> Sin él, Lumi usa un servicio gratuito más lento.`;
+    if (h.gemini_image) $("hf-info").innerHTML += ` <span style="color:var(--ok)">· Clave de Gemini para fotos: ✓</span>`;
   }
+  $("gk-form").onsubmit = async e => { e.preventDefault(); const r = await act({ action: "img_key_save", key: $("gk-key").value }); if (r.ok) { $("gk-key").value = ""; await loadMeta(); renderHf(); } };
   $("hf-form").onsubmit = async e => { e.preventDefault(); const r = await act({ action: "hf_save", token: $("hf-tok").value }); if (r.ok) { $("hf-tok").value = ""; await loadMeta(); renderHf(); } };
   function renderServices() {
     const words = norm($("sv-q").value).split(/\s+/).filter(Boolean);

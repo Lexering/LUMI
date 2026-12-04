@@ -1183,6 +1183,25 @@ def panel_action(b: dict) -> dict:
             if a == "tg_unlink":
                 return telegram_link.unlink()
             return {"ok": True, **telegram_link.status()}
+        if a == "img_key_save":
+            k = (b.get("key") or "").strip()
+            if k and not k.startswith("AIza"):
+                return {"ok": False, "msg": "Las claves de Google AI Studio empiezan por AIza"}
+            path = _keys_path()
+            try:
+                cfg = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+            except Exception:
+                cfg = {}
+            cfg["gemini_image_key"] = k
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+            try:
+                from actions import image_studio
+                image_studio._img_client = None
+                image_studio._no_quota_until = 0
+            except Exception:
+                pass
+            return {"ok": True, "msg": "Clave de imágenes guardada: Lumi usará Gemini para fotos realistas." if k else "Clave de imágenes borrada."}
         if a == "hf_save":
             tok = (b.get("token") or "").strip()
             if tok and not tok.startswith("hf_"):

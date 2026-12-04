@@ -208,6 +208,41 @@ _SIZES = {"1:1": (1024, 1024), "16:9": (1344, 768), "9:16": (768, 1344), "4:3": 
           "5:4": (1120, 896), "21:9": (1536, 656)}
 
 
+_NOT_PHOTO = re.compile(r"\b(dibuj|ilustra|cartoon|caricatur|logo|anime|manga|acuarel|pintura|óleo|oleo|3d|render|icono|"
+                        r"vector|pixel|c[oó]mic|animad|infantil|boceto|sketch|poster|póster|cartel|flyer|tarjeta|"
+                        r"illustration|drawing|painting|watercolor)", re.I)
+
+
+def wants_photo(prompt: str) -> bool:
+    """True unless the person asked for a drawing, logo, poster, cartoon…"""
+    return not _NOT_PHOTO.search(prompt or "")
+
+
+REALISM_ES = ("\n\nEstilo: fotografía REAL, no ilustración. Como una foto hecha con cámara réflex profesional "
+              "(objetivo 50-85 mm, f/1.8), luz natural suave, colores naturales, piel con textura real y poros, pelo con "
+              "mechones y brillo naturales, proporciones reales, fondo con desenfoque natural. Sin aspecto de IA, sin "
+              "piel de plástico, sin texto ni marcas de agua.")
+
+
+def _photo_prompt_en(prompt: str) -> str:
+    """English prompt for the free models; for photos, rewritten as a detailed photorealistic photo description."""
+    if not wants_photo(prompt):
+        return _english(prompt)
+    try:
+        out = documents.generate(
+            "Rewrite this image request as ONE English prompt for a photorealistic image generator. Keep every detail the "
+            "person asked for. Describe it as a real photograph: subject, setting, natural lighting, camera and lens "
+            "(e.g. 'shot on Canon EOS R5, 85mm f/1.8'), realistic skin texture with pores, natural hair strands, true-to-life "
+            "colors, shallow depth of field. End with: 'photorealistic, ultra detailed, 8k, RAW photo'. No text in the "
+            "image. Reply ONLY with the prompt.\nRequest: " + prompt)
+        out = out.strip().strip('"')
+        if out:
+            return out
+    except Exception:
+        pass
+    return _english(prompt) + ", photorealistic RAW photo, shot on DSLR 85mm f/1.8, natural light, realistic skin texture, ultra detailed"
+
+
 def _english(prompt: str) -> str:
     """Los modelos gratuitos entienden mejor el inglés: se traduce con Gemini (texto, gratis)."""
     try:
@@ -232,12 +267,20 @@ def _huggingface(prompt: str, w: int, h: int) -> bytes:
     tok = _hf_token()
     if not tok:
         raise RuntimeError("sin token de Hugging Face")
-    url = "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell"
-    r = requests.post(url, headers={"Authorization": f"Bearer {tok}", "Accept": "image/png"},
-                      json={"inputs": prompt, "parameters": {"width": w, "height": h}}, timeout=150)
-    if r.status_code == 200 and r.headers.get("content-type", "").startswith("image"):
-        return r.content
-    raise RuntimeError(f"Hugging Face HTTP {r.status_code}: {r.text[:150]}")
+    last = ""
+    for model, extra in (("black-forest-labs/FLUX.1-dev", {"num_inference_steps": 28, "guidance_scale": 3.5}),
+                         ("black-forest-labs/FLUX.1-schnell", {})):
+        url = f"https://router.huggingface.co/hf-inference/models/{model}"
+        try:
+            r = requests.post(url, headers={"Authorization": f"Bearer {tok}", "Accept": "image/png"},
+                              json={"inputs": prompt, "parameters": {"width": w, "height": h, **extra}}, timeout=180)
+        except Exception as e:
+            last = str(e)[:120]
+            continue
+        if r.status_code == 200 and r.headers.get("content-type", "").startswith("image"):
+            return r.content
+        last = f"{model.split('/')[-1]} HTTP {r.status_code}: {r.text[:120]}"
+    raise RuntimeError(f"Hugging Face: {last}")
 
 
 def _pollinations(prompt: str, w: int, h: int) -> bytes:
@@ -299,7 +342,7 @@ def _horde(prompt: str, w: int, h: int) -> bytes:
 
 def free_image(prompt: str, aspect: str | None = "1:1") -> bytes:
     w, h = _SIZES.get(aspect or "1:1", (1024, 1024))
-    en = _english(prompt)
+    en = _photo_prompt_en(prompt)
     errors = []
     for name, fn in (("Hugging Face", _huggingface), ("Pollinations", _pollinations), ("AI Horde", _horde)):
         try:
@@ -442,7 +485,8 @@ def image_tool(parameters: dict, player=None, speak=None) -> str:
     aspect = _aspect(p.get("aspect_ratio", ""), prompt) if action == "create" else (p.get("aspect_ratio") if p.get("aspect_ratio") in ASPECTS else None)
     free_note = ""
     try:
-        img, comment, model = generate_image(prompt, aspect, src[0] if src else None, src[1] if src else "image/png")
+        gprompt = prompt + (REALISM_ES if (wants_photo(prompt) and src is None) else "")
+        img, comment, model = generate_image(gprompt, aspect, src[0] if src else None, src[1] if src else "image/png")
     except Exception as e:
         print(f"[Lumi] Imagen: Gemini no pudo ({e}); pruebo los servicios gratuitos")
         if src is not None or not FREE_FALLBACK:
@@ -471,7 +515,7 @@ def image_tool(parameters: dict, player=None, speak=None) -> str:
 def make_for_telegram(prompt: str, source: bytes | None = None) -> tuple[bytes, Path]:
     aspect = None if source else _aspect("", prompt)
     try:
-        img, _, _ = generate_image(prompt, aspect, source, "image/jpeg")
+        img, _, _ = generate_image(prompt + (REALISM_ES if (wants_photo(prompt) and source is None) else ""), aspect, source, "image/jpeg")
     except Exception:
         if source is not None or not FREE_FALLBACK:
             raise
