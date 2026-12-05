@@ -12,9 +12,15 @@ except ImportError:
 
 _OS = platform.system()  # "Windows" | "Darwin" | "Linux"
 
-_SAFE_ROOTS: list[Path] = [
-    Path.home(),
-]
+def _all_roots() -> list[Path]:
+    """Full access: every drive on Windows, the whole disk (and external drives) on Mac/Linux."""
+    if _OS == "Windows":
+        import string
+        return [Path(f"{d}:\\") for d in string.ascii_uppercase if Path(f"{d}:\\").exists()] or [Path.home()]
+    return [Path("/")]
+
+
+_SAFE_ROOTS: list[Path] = _all_roots()
 
 def _is_safe_path(target: Path) -> bool:
     """Verilen path _SAFE_ROOTS içinde mi? Değilse işlemi reddet."""

@@ -1325,6 +1325,9 @@ def panel_data(kind: str, day_s: str = "") -> dict:
     if kind == "closing":
         return {"ok": True, "text": closing_summary(), "settings": get_setting("closing", {"on": True, "time": "", "voice": True, "telegram": True}),
                 "auto": {**AUTO_CHARGE_DEFAULT, **(get_setting("auto_charge", {}) or {})}}
+    if kind == "macperm":
+        from actions import mac_permissions
+        return {"ok": True, **mac_permissions.status()}
     if kind == "voices":
         try:
             from actions import voice_id
@@ -1643,6 +1646,9 @@ def panel_action(b: dict) -> dict:
                 wb._set_cfg(on=False)
                 return {"ok": True, "msg": "Reservas online pausadas (la página dirá que ahora no se puede reservar)."}
             return wb.sync_once(force=True)
+        if a in ("mac_perm", "mac_reveal"):
+            from actions import mac_permissions
+            return mac_permissions.reveal_app() if a == "mac_reveal" else mac_permissions.request(b.get("kind") or "")
         if a in ("voice_enroll", "voice_delete", "voice_lock"):
             from actions import voice_id
             if a == "voice_enroll":

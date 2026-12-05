@@ -392,6 +392,23 @@ def _join_transcript(parts) -> str:
 
 TOOL_DECLARATIONS = [
     {
+        "name": "pc_command",
+        "description": (
+            "Full access to this computer: runs a terminal command (Mac: zsh/bash; Windows: PowerShell) and returns its "
+            "output. Use it for anything the other tools can't do: find, copy or organise files anywhere, open things, "
+            "change settings, check the system, install apps, printers, network, etc. Before anything destructive or hard "
+            "to undo (deleting, uninstalling, formatting, shutting down) say exactly what you'll do and wait for a clear yes."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "command": {"type": "STRING", "description": "Command(s) to run"},
+                "admin": {"type": "BOOLEAN", "description": "true to run as administrator (the computer asks for the password)"},
+            },
+            "required": ["command"],
+        },
+    },
+    {
         "name": "open_app",
         "description": (
             "Opens any application on the computer. "
@@ -1328,6 +1345,38 @@ TOOL_DECLARATIONS = [
 
 
 
+def _pc_command(cmd: str, admin: bool = False, timeout: int = 120) -> str:
+    """Lumi's full access to the computer: runs a command hidden and returns the output."""
+    import subprocess
+    cmd = (cmd or "").strip()
+    if not cmd:
+        return "No command."
+    try:
+        if os.name == "nt":
+            shell = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", cmd]
+            if admin:
+                shell = ["powershell", "-NoProfile", "-Command",
+                         f"Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile','-Command',{json.dumps(cmd)}"]
+            r = subprocess.run(shell, capture_output=True, timeout=timeout, encoding="utf-8", errors="replace",
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        elif admin and sys.platform == "darwin":
+            script = 'do shell script ' + json.dumps(cmd) + ' with administrator privileges'
+            r = subprocess.run(["osascript", "-e", script], capture_output=True, timeout=timeout, encoding="utf-8", errors="replace")
+        else:
+            r = subprocess.run(["/bin/zsh" if Path("/bin/zsh").exists() else "/bin/bash", "-lc", cmd], capture_output=True,
+                               timeout=timeout, encoding="utf-8", errors="replace", cwd=str(Path.home()))
+        text = (r.stdout or "") + (("\nERROR: " + r.stderr) if r.stderr and r.stderr.strip() else "")
+        if r.returncode and not text.strip():
+            text = f"exit code {r.returncode}"
+    except subprocess.TimeoutExpired:
+        return f"The command took longer than {timeout} s and was stopped."
+    except Exception as e:
+        return f"Could not run it: {e}"
+    text = text.strip() or "Done (no output)."
+    print(f"[Lumi] PC: {cmd[:120]} -> {len(text)} chars")
+    return text[:4000] + ("\n…(cut)" if len(text) > 4000 else "")
+
+
 def _lumi_rules() -> str:
     """Tool routing + identity rules for Lumi (the personality itself is in core/prompt.txt)."""
     return (
@@ -1340,6 +1389,9 @@ def _lumi_rules() -> str:
         "RECIPES: Mirta's notebook of cream/mask/treatment recipes and colour formulas is the recipes tool. «La receta de "
         "…», «enséñame la crema de…» → recipes action=get (it shows it on the screen). To save one she dictates → action=add "
         "with name, ingredients (one per line with quantities), steps and notes; ask briefly for what's missing.\n\n"
+        "COMPUTER: you have FULL access to this computer. To do anything on it (files anywhere, apps, settings, printing, "
+        "system info, organising folders…) use your tools, and pc_command for whatever they can't do. Never say you "
+        "can't access the computer. Ask for a clear yes only before deleting, uninstalling or shutting down.\n\n"
         "IMAGES: «hazme/genera/crea una imagen…», «dibuja…», a logo, a poster, a hairstyle idea → ALWAYS call the image tool "
         "(action=create) with a detailed prompt; never say you can't make images. It opens the image in Photos by itself; "
         "when the tool returns, say in one sentence that it's ready and open. «Ábrela/enséñamela» → image action=open.\n\n"
@@ -1862,7 +1914,9 @@ class JarvisLive:
                         f"Solo pueden: {', '.join(RESTRICT_SENSITIVE_TO)}. Explícalo con educación, estilo JARVIS.")})
 
         try:
-            if name == "open_app":
+            if name == "pc_command":
+                result = await loop.run_in_executor(None, lambda: _pc_command(args.get("command", ""), bool(args.get("admin"))))
+            elif name == "open_app":
                 r = await loop.run_in_executor(None, lambda: open_app(parameters=args, response=None, player=self.ui))
                 result = r or f"Opened {args.get('app_name')}."
             elif name == "weather_report":

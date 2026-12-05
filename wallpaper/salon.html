@@ -517,6 +517,12 @@
           </form>
           <div class="hint">Las clientas ven los huecos libres reales y reservan solas; la cita entra en la Agenda y le aviso por Telegram. Funciona aunque el Mac esté apagado (las recojo al encenderse).</div>
         </div>
+        <div class="box" data-sec="conex" id="mp-box" hidden>
+          <h3>Permisos del Mac (control total del ordenador)</h3>
+          <div class="hint" style="margin:0 0 8px">macOS solo deja darlos a usted. Pulse cada uno, active «Lumi» (o «Python») en la lista que se abre y vuelva aquí.</div>
+          <div id="mp-list"></div>
+          <div class="btns"><button class="b" type="button" id="mp-reveal">Mostrar Lumi.app en el Finder</button><button class="b" type="button" id="mp-refresh">Comprobar otra vez</button></div>
+        </div>
         <div class="box" data-sec="conex">
           <h3>Telegram (hablar con Lumi desde el móvil)</h3>
           <div id="tg-info" style="margin:0 0 10px">…</div>
@@ -1160,7 +1166,7 @@
   }
   document.querySelectorAll("#set-nav .chip").forEach(c => c.onclick = () => showSec(c.dataset.sec));
   showSec("salon");
-  async function loadSettings() { updStatus(); await loadMeta(); renderServices(); renderHours(); renderTeam(); renderMethods(); renderHf(); tgStatus(); loadClosing(); loadBackups(); renderWeb(); loadVoices(); }
+  async function loadSettings() { updStatus(); await loadMeta(); renderServices(); renderHours(); renderTeam(); renderMethods(); renderHf(); tgStatus(); loadClosing(); loadBackups(); renderWeb(); loadVoices(); loadMacPerm(); }
   function renderWeb() {
     const w = meta.web || {};
     $("wb-name").value = w.name || ""; $("wb-addr").value = w.address || ""; $("wb-phone").value = w.phone || ""; $("wb-notice").value = w.notice_h ?? 2;
@@ -1179,6 +1185,18 @@
   $("wb-save").onclick = async () => { await act({ action: "web_save", ...wbData() }); await loadMeta(); renderWeb(); };
   $("wb-sync").onclick = async () => { await act({ action: "web_sync" }); await loadMeta(); renderWeb(); };
   $("wb-off").onclick = async e => { if (!armed(e.target)) return; await act({ action: "web_off" }); await loadMeta(); renderWeb(); };
+  const MP = [["accessibility", "Accesibilidad", "manejar ratón y teclado"], ["screen", "Grabación de pantalla", "ver la pantalla"],
+              ["disk", "Acceso total al disco", "abrir cualquier archivo"], ["automation", "Automatización", "controlar otras apps (Fotos, Finder…)"],
+              ["microphone", "Micrófono", "oírle"]];
+  async function loadMacPerm() {
+    let d; try { d = await get("/salon_panel?kind=macperm"); } catch { return; }
+    $("mp-box").hidden = !d.mac; if (!d.mac) return;
+    $("mp-list").innerHTML = MP.map(([k, t, why]) => { const v = d[k]; const st = v === true ? '<span style="color:var(--ok)">✓ dado</span>' : v === false ? '<span style="color:var(--amber)">falta</span>' : '<span style="color:var(--dim)">—</span>';
+      return `<div class="mv"><div>${t}<small>para ${why}</small></div>${st}<button class="b sm" type="button" data-mp="${k}">${v === true ? "Abrir" : "Dar permiso"}</button></div>`; }).join("");
+    document.querySelectorAll("[data-mp]").forEach(b => b.onclick = () => act({ action: "mac_perm", kind: b.dataset.mp }));
+  }
+  $("mp-reveal").onclick = () => act({ action: "mac_reveal" });
+  $("mp-refresh").onclick = loadMacPerm;
   let vlTimer = null;
   async function loadVoices() {
     let d; try { d = await get("/salon_panel?kind=voices"); } catch { return; }
