@@ -626,8 +626,47 @@ def cancel(client_q="", when="", appt_id=None, noshow=False) -> str:
     a = _find_appointment(client_q, when, appt_id)
     if not a:
         return "No encuentro esa cita."
+    undone = _undo_charge(a)
     run("UPDATE appointments SET status=? WHERE id=?", ("noshow" if noshow else "cancelled", a["id"]))
-    return f"Cita del {a['start'][:16].replace('T', ' ')} {'marcada como no presentada' if noshow else 'cancelada'}."
+    return ("Cobro quitado de la caja. " if undone else "") + f"Cita del {a['start'][:16].replace('T', ' ')} {'marcada como no presentada' if noshow else 'cancelada'}."
+
+
+def _undo_charge(a: dict) -> bool:
+    """If the appointment was already charged (e.g. automatically), take the ticket out of the till and put back
+    the products the service used."""
+    sales = q("SELECT * FROM sales WHERE appointment_id=?", (a["id"],))
+    for sa in sales:
+        run("DELETE FROM sales WHERE id=?", (sa["id"],))
+    for m in q("SELECT * FROM stock_moves WHERE ref=? AND reason='servicio'", (f"cita {a['id']}",)):
+        run("UPDATE products SET stock=stock-? WHERE id=?", (m["qty"], m["product_id"]))
+        run("DELETE FROM stock_moves WHERE id=?", (m["id"],))
+    return bool(sales)
+
+
+AUTO_CHARGE_DEFAULT = {"on": True, "method": "", "after_min": 15}
+
+
+def auto_charge_due() -> list[str]:
+    """Appointments that ended (and weren't cancelled or marked «no vino») go into the till automatically."""
+    cfg = {**AUTO_CHARGE_DEFAULT, **(get_setting("auto_charge", {}) or {})}
+    if not cfg.get("on"):
+        return []
+    limit = (datetime.now() - timedelta(minutes=int(cfg.get("after_min") or 15))).isoformat(timespec="seconds")
+    since = (datetime.now() - timedelta(days=3)).isoformat(timespec="seconds")
+    method = cfg.get("method") or (pay_methods() or ["efectivo"])[0]
+    out = []
+    for a in q("""SELECT * FROM appointments WHERE status IN ('booked','confirmed') AND "end"<=? AND "end">=?
+                  AND COALESCE(price,0)>0""", (limit, since)):
+        try:
+            charge(appt_id=a["id"], method=method)
+            run("UPDATE sales SET notes='automático', ts=? WHERE id=(SELECT MAX(id) FROM sales WHERE appointment_id=?)",
+                (a["end"][:19], a["id"]))
+            out.append(a["id"])
+        except Exception as e:
+            print(f"[Lumi] Cobro automático de la cita {a['id']}: {e}")
+    if out:
+        print(f"[Lumi] Cobro automático: {len(out)} cita(s) añadidas a la caja")
+    return out
 
 
 def move(client_q="", new_when="", appt_id=None, staff_q="") -> str:
@@ -1284,7 +1323,8 @@ def panel_data(kind: str, day_s: str = "") -> dict:
     if kind == "report":
         return report_data(day_s or "month")
     if kind == "closing":
-        return {"ok": True, "text": closing_summary(), "settings": get_setting("closing", {"on": True, "time": "", "voice": True, "telegram": True})}
+        return {"ok": True, "text": closing_summary(), "settings": get_setting("closing", {"on": True, "time": "", "voice": True, "telegram": True}),
+                "auto": {**AUTO_CHARGE_DEFAULT, **(get_setting("auto_charge", {}) or {})}}
     if kind == "backups":
         return {"ok": True, "items": backups_list(), "dirs": [str(d) for d in backup_dirs()], "last": get_setting("last_backup", "")}
     if kind == "stock":
@@ -1569,6 +1609,13 @@ def panel_action(b: dict) -> dict:
                     items.append({"product_id": pid, "qty": round(qty, 4)})
             run("UPDATE services SET products=? WHERE id=?", (json.dumps(items), int(b["id"])))
             return {"ok": True, "msg": "Productos del servicio guardados: se descontarán solos al cobrar." if items else "El servicio ya no descuenta productos."}
+        if a == "auto_charge_save":
+            set_setting("auto_charge", {"on": bool(b.get("on")), "method": (b.get("method") or "").strip(),
+                                        "after_min": max(0, int(_f(b.get("after_min"), 15)))})
+            return {"ok": True, "msg": "Cobro automático guardado."}
+        if a == "week_send":
+            send_week_report()
+            return {"ok": True, "msg": "Informe de la semana enviado por Telegram."}
         if a == "closing_save":
             set_setting("closing", {"on": bool(b.get("on")), "time": (b.get("time") or "").strip()[:5],
                                     "voice": bool(b.get("voice")), "telegram": bool(b.get("telegram"))})
@@ -1827,7 +1874,7 @@ def _auto_loop():
             cs = get_setting("closing", {"on": True, "time": "", "voice": True, "telegram": True})
             when = None
             if hours:
-                when = hours[1] - timedelta(minutes=10)
+                when = hours[1] + timedelta(minutes=60)          # one hour after closing (default)
                 if cs.get("time"):
                     try:
                         hh, mm = (int(x) for x in cs["time"].split(":")[:2])
@@ -1840,8 +1887,9 @@ def _auto_loop():
                 if cs.get("on", True):
                     send_closing(voice=cs.get("voice", True), telegram=cs.get("telegram", True))
                 backup(force=True, tag="cierre")
-                if _last_open_day_of_week(now.date()):
-                    alert(week_report(now.date()), key="salon-week-" + key, cooldown_s=5 * 86400)
+                if _last_open_day_of_week(now.date()) and get_setting("week_sent", "") != key:
+                    set_setting("week_sent", key)
+                    send_week_report(now.date())
             if now.weekday() == 0 and now.hour >= 10 and done.get("weekly") != key:
                 done["weekly"] = key
                 cutoff = (now.date() - timedelta(days=60)).isoformat()
@@ -1851,7 +1899,29 @@ def _auto_loop():
                           + ". ¿Les mando un mensaje?", key="salon-lost-" + key, cooldown_s=6 * 86400)
         except Exception as e:
             print(f"[Lumi] Salon automations: {e}")
-        time.sleep(300)
+        try:
+            auto_charge_due()
+        except Exception as e:
+            print(f"[Lumi] Cobro automático: {e}")
+        time.sleep(60)
+
+
+def send_week_report(day: date | None = None) -> str:
+    """End of the week: the week's report by Telegram (and on the desktop)."""
+    d = day or date.today()
+    txt = "📊 Informe de la semana\n" + week_report(d) + "\n\n" + report_text("week")
+    try:
+        from actions import telegram_link
+        if telegram_link.configured():
+            telegram_link.send(txt)
+    except Exception as e:
+        print(f"[Lumi] Informe semanal por Telegram: {e}")
+    try:
+        from actions import notify
+        notify._log("AVISO: " + txt.replace("\n", " · ")[:600])
+    except Exception:
+        pass
+    return txt
 
 
 def send_closing(voice: bool = True, telegram: bool = True) -> str:

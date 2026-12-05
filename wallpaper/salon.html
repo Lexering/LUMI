@@ -536,13 +536,24 @@
           <h3>Cierre del día</h3>
           <label style="display:flex;gap:8px;align-items:center;margin:0 0 8px"><input type="checkbox" id="cz-on" style="width:auto"> Enviar un resumen al cerrar el salón</label>
           <div class="row2">
-            <div><label for="cz-time">Hora (vacío = 10 min antes de cerrar)</label><input type="time" id="cz-time"></div>
+            <div><label for="cz-time">Hora (vacío = 1 hora después de cerrar)</label><input type="time" id="cz-time"></div>
             <div><label>Por dónde</label>
               <label style="display:flex;gap:8px;align-items:center;margin:6px 0 0;color:var(--text)"><input type="checkbox" id="cz-voice" style="width:auto"> Que Lumi lo diga</label>
               <label style="display:flex;gap:8px;align-items:center;margin:4px 0 0;color:var(--text)"><input type="checkbox" id="cz-tg" style="width:auto"> Por Telegram</label></div>
           </div>
           <div class="btns"><button class="b pri" type="button" id="cz-save">Guardar</button><button class="b" type="button" id="cz-view">Ver el de hoy</button><button class="b" type="button" id="cz-send">Enviar ahora</button></div>
           <pre id="cz-text" class="cz-text" hidden></pre>
+          <div class="hint">El último día de la semana también llega por Telegram el informe semanal. <a href="#" id="wk-send" style="color:var(--rose)">Enviarlo ahora</a></div>
+        </div>
+        <div class="box" data-sec="salon">
+          <h3>Cobro automático</h3>
+          <label style="display:flex;gap:8px;align-items:center;margin:0 0 8px"><input type="checkbox" id="ac-on" style="width:auto"> Si una cita no se anula, su precio entra solo en la caja al terminar</label>
+          <div class="row2">
+            <div><label for="ac-method">Forma de pago que se apunta</label><select id="ac-method"></select></div>
+            <div><label for="ac-min">Minutos después de terminar</label><input id="ac-min" inputmode="numeric" value="15"></div>
+          </div>
+          <div class="btns"><button class="b pri" type="button" id="ac-save">Guardar</button></div>
+          <div class="hint">Si luego la clienta no vino, pulse «No vino» o «Anular» en la cita y el cobro se quita de la caja. La forma de pago se puede cambiar en Caja.</div>
         </div>
         <div class="box" data-sec="sistema">
           <h3>Copias de seguridad</h3>
@@ -711,13 +722,14 @@
           ${a.allergies ? `<span class="al"> · ⚠ ${esc(a.allergies)}</span>` : ""}${a.status === "done" ? " · cobrada" : a.status === "noshow" ? " · no vino" : ""}</div></div>
         <div class="acts">${a.client_id ? `<button class="b sm" data-do="ficha">Ficha</button>` : ""}${a.status === "done" || a.status === "noshow" ? "" : `<button class="b sm" data-do="charge">Cobrar</button>
           <button class="b sm" data-do="edit">Editar</button>
-          <button class="b sm danger" data-do="cancel">Anular</button>`}</div>
+          <button class="b sm danger" data-do="cancel">Anular</button>`}${a.status === "done" ? `<button class="b sm danger" data-do="noshow" title="Quita el cobro de la caja">No vino</button>` : ""}</div>
         ${a.notes ? `<div class="s" style="grid-column:2/-1">📝 ${esc(a.notes)}</div>` : ""}
       </div>`).join("");
     box.querySelectorAll(".appt").forEach(row => {
       const a = list.find(x => x.id == row.dataset.id);
       row.querySelectorAll("[data-do]").forEach(btn => btn.onclick = async () => {
         if (btn.dataset.do === "cancel") { if (!armed(btn)) return; const r = await act({ action: "cancel", id: a.id }); if (r.ok) { loadDay(); loadCal(); } }
+        else if (btn.dataset.do === "noshow") { if (!armed(btn)) return; const r = await act({ action: "cancel", id: a.id, noshow: true }); if (r.ok) { loadDay(); loadCal(); } }
         else if (btn.dataset.do === "edit") editForm(row, a);
         else if (btn.dataset.do === "ficha") { clSel = a.client_id; show("clients"); }
         else chargeForm(row, a, loadDay);
@@ -1122,7 +1134,11 @@
     let d; try { d = await get("/salon_panel?kind=closing"); } catch { return; }
     const s = d.settings || {}; $("cz-on").checked = s.on !== false; $("cz-time").value = s.time || ""; $("cz-voice").checked = s.voice !== false; $("cz-tg").checked = s.telegram !== false;
     $("cz-text").textContent = d.text;
+    const ac = d.auto || {}; $("ac-on").checked = ac.on !== false; $("ac-min").value = ac.after_min ?? 15;
+    $("ac-method").innerHTML = `<option value="">${esc((meta.methods || [])[0] || "efectivo")} (la primera)</option>` + (meta.methods || []).map(m => `<option ${m === ac.method ? "selected" : ""}>${esc(m)}</option>`).join("");
   }
+  $("ac-save").onclick = () => act({ action: "auto_charge_save", on: $("ac-on").checked, method: $("ac-method").value, after_min: $("ac-min").value });
+  $("wk-send").onclick = e => { e.preventDefault(); act({ action: "week_send" }); };
   $("cz-save").onclick = () => act({ action: "closing_save", on: $("cz-on").checked, time: $("cz-time").value, voice: $("cz-voice").checked, telegram: $("cz-tg").checked });
   $("cz-view").onclick = async () => { await loadClosing(); $("cz-text").hidden = !$("cz-text").hidden; };
   $("cz-send").onclick = () => act({ action: "closing_send" });
