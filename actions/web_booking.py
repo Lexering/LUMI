@@ -183,9 +183,9 @@ def availability() -> dict:
             day[str(dur)] = times
         slots[d.isoformat()] = day
     return {"salon": {"name": c.get("name") or "Reservas", "address": c.get("address", ""), "phone": c.get("phone", "")},
-            "currency": getattr(salon, "CURRENCY", "£"), "staff_count": len(staff),
-            "services": [{"id": s["id"], "name": s["name"], "cat": s["category"] or "", "min": int(s["duration_min"]),
-                          "price": s["price"]} for s in services],
+            "staff_count": len(staff),
+            "services": [{"id": s["id"], "name": s["name"], "cat": s["category"] or "", "min": int(s["duration_min"])}
+                         for s in services],          # no prices on the public page: it's only for booking
             "slots": slots}
 
 

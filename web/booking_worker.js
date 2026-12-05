@@ -134,10 +134,9 @@ const W=["dom","lun","mar","mié","jue","vie","sáb"];
 (async()=>{const r=await fetch("/api/data");D=await r.json();if(!D.ok){$("app").innerHTML='<div class="card empty">'+esc(D.msg)+'</div>';return}
  $("info").textContent=[D.salon.address,D.salon.phone].filter(Boolean).join(" · ");drawSvcs();drawDays()})();
 $("q").oninput=drawSvcs;
-function money(v){return D.currency+(+v).toFixed(+v%1?2:0)}
 function drawSvcs(){const q=norm($("q").value);let last="",h="";
  for(const s of D.services.filter(s=>!q||norm(s.name+" "+s.cat).includes(q))){if(s.cat!==last){last=s.cat;h+='<div class="cat">'+esc(s.cat||"Servicios")+'</div>'}
-  h+='<div class="svc'+(svc&&svc.id===s.id?" sel":"")+'" data-id="'+s.id+'"><div>'+esc(s.name)+'<br><small>'+s.min+' min</small></div><div class="pr">'+(s.price?money(s.price):"")+'</div></div>'}
+  h+='<div class="svc'+(svc&&svc.id===s.id?" sel":"")+'" data-id="'+s.id+'"><div>'+esc(s.name)+'<br><small>'+s.min+' min</small></div></div>'}
  $("svcs").innerHTML=h||'<div class="empty">No hay servicios con ese nombre.</div>';
  $("svcs").querySelectorAll(".svc").forEach(e=>e.onclick=()=>{svc=D.services.find(s=>s.id==e.dataset.id);drawSvcs();time="";loadTimes();check()})}
 function drawDays(){$("days").innerHTML=D.days.slice(0,30).map(d=>{const x=new Date(d+"T12:00");return '<button type="button" class="day'+(d===day?" sel":"")+'" data-d="'+d+'"><small>'+W[x.getDay()]+'</small><b>'+x.getDate()+'</b><small>'+x.toLocaleDateString("es",{month:"short"})+'</small></button>'}).join("")||'<span class="empty">No hay días disponibles.</span>';
