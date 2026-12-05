@@ -553,6 +553,17 @@
           </form>
         </div>
         <div class="box" data-sec="salon">
+          <h3>Voces autorizadas</h3>
+          <label style="display:flex;gap:8px;align-items:center;margin:0 0 6px"><input type="checkbox" id="vl-on" style="width:auto"> Responder solo a las voces registradas</label>
+          <div class="hint" style="margin:0 0 10px">Con esto activado, Lumi no hace caso a clientas ni a nadie cuya voz no esté aquí (Telegram y lo que se escribe siguen funcionando).</div>
+          <div id="vl-list"></div>
+          <form id="vl-form" style="display:flex;gap:8px;margin-top:10px" autocomplete="off">
+            <input id="vl-name" placeholder="Nombre (p. ej. Mirtha)" aria-label="Nombre de la persona" style="flex:1">
+            <button class="b pri" type="submit" id="vl-rec">Grabar voz</button>
+          </form>
+          <div id="vl-status" class="hint"></div>
+        </div>
+        <div class="box" data-sec="salon">
           <h3>Cierre del día</h3>
           <label style="display:flex;gap:8px;align-items:center;margin:0 0 8px"><input type="checkbox" id="cz-on" style="width:auto"> Enviar un resumen al cerrar el salón</label>
           <div class="row2">
@@ -1149,7 +1160,7 @@
   }
   document.querySelectorAll("#set-nav .chip").forEach(c => c.onclick = () => showSec(c.dataset.sec));
   showSec("salon");
-  async function loadSettings() { updStatus(); await loadMeta(); renderServices(); renderHours(); renderTeam(); renderMethods(); renderHf(); tgStatus(); loadClosing(); loadBackups(); renderWeb(); }
+  async function loadSettings() { updStatus(); await loadMeta(); renderServices(); renderHours(); renderTeam(); renderMethods(); renderHf(); tgStatus(); loadClosing(); loadBackups(); renderWeb(); loadVoices(); }
   function renderWeb() {
     const w = meta.web || {};
     $("wb-name").value = w.name || ""; $("wb-addr").value = w.address || ""; $("wb-phone").value = w.phone || ""; $("wb-notice").value = w.notice_h ?? 2;
@@ -1168,6 +1179,26 @@
   $("wb-save").onclick = async () => { await act({ action: "web_save", ...wbData() }); await loadMeta(); renderWeb(); };
   $("wb-sync").onclick = async () => { await act({ action: "web_sync" }); await loadMeta(); renderWeb(); };
   $("wb-off").onclick = async e => { if (!armed(e.target)) return; await act({ action: "web_off" }); await loadMeta(); renderWeb(); };
+  let vlTimer = null;
+  async function loadVoices() {
+    let d; try { d = await get("/salon_panel?kind=voices"); } catch { return; }
+    if (!d.ok) { $("vl-status").textContent = "El reconocimiento de voz no está disponible."; return; }
+    $("vl-on").checked = !!d.lock;
+    $("vl-list").innerHTML = d.voices.length ? d.voices.map(v => `<div class="mv"><div>🎙 ${esc(v.name)}<small>${v.samples} grabación${v.samples === 1 ? "" : "es"} · grabe otra vez para mejorarla</small></div><span></span><button class="b sm danger" type="button" data-vdel="${esc(v.name)}">Borrar</button></div>`).join("")
+      : `<div class="empty">Todavía no hay voces registradas.</div>`;
+    document.querySelectorAll("[data-vdel]").forEach(b => b.onclick = async e => { if (!armed(e.target)) return; const r = await act({ action: "voice_delete", name: b.dataset.vdel }); if (r.ok) loadVoices(); });
+    const en = d.enroll || {}; clearTimeout(vlTimer);
+    if (en.state === "recording") {
+      $("vl-status").innerHTML = `<b style="color:var(--gold)">● Grabando a ${esc(en.name)}…</b> Hable de forma continua, a la distancia normal del ordenador. ${Math.round((en.progress || 0) * 100)} %`;
+      $("vl-rec").disabled = true; vlTimer = setTimeout(loadVoices, 1000);
+    } else {
+      $("vl-rec").disabled = !d.ready;
+      $("vl-status").innerHTML = en.state === "ok" ? `<span style="color:var(--ok)">✓ ${esc(en.msg)}</span>` : en.state === "error" ? `<span style="color:#ffb3b3">${esc(en.msg)}</span>`
+        : d.ready ? "Para grabar: escriba el nombre, pulse «Grabar voz» y que esa persona hable unos 10 segundos (por ejemplo, contando qué ha hecho hoy)." : "El reconocimiento de voz está arrancando…";
+    }
+  }
+  $("vl-form").onsubmit = async e => { e.preventDefault(); const r = await act({ action: "voice_enroll", name: $("vl-name").value }); if (r.ok) { $("vl-name").value = ""; loadVoices(); } };
+  $("vl-on").onchange = async () => { const r = await act({ action: "voice_lock", on: $("vl-on").checked }); if (!r.ok) $("vl-on").checked = false; };
   async function loadClosing() {
     let d; try { d = await get("/salon_panel?kind=closing"); } catch { return; }
     const s = d.settings || {}; $("cz-on").checked = s.on !== false; $("cz-time").value = s.time || ""; $("cz-voice").checked = s.voice !== false; $("cz-tg").checked = s.telegram !== false;

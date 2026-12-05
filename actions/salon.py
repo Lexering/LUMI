@@ -1325,6 +1325,12 @@ def panel_data(kind: str, day_s: str = "") -> dict:
     if kind == "closing":
         return {"ok": True, "text": closing_summary(), "settings": get_setting("closing", {"on": True, "time": "", "voice": True, "telegram": True}),
                 "auto": {**AUTO_CHARGE_DEFAULT, **(get_setting("auto_charge", {}) or {})}}
+    if kind == "voices":
+        try:
+            from actions import voice_id
+            return {"ok": True, **voice_id.voices_status()}
+        except Exception as e:
+            return {"ok": False, "msg": str(e)}
     if kind == "backups":
         return {"ok": True, "items": backups_list(), "dirs": [str(d) for d in backup_dirs()], "last": get_setting("last_backup", "")}
     if kind == "stock":
@@ -1637,6 +1643,20 @@ def panel_action(b: dict) -> dict:
                 wb._set_cfg(on=False)
                 return {"ok": True, "msg": "Reservas online pausadas (la página dirá que ahora no se puede reservar)."}
             return wb.sync_once(force=True)
+        if a in ("voice_enroll", "voice_delete", "voice_lock"):
+            from actions import voice_id
+            if a == "voice_enroll":
+                return voice_id.enroll_start(b.get("name") or "")
+            if a == "voice_delete":
+                sid = voice_id.get()
+                ok = bool(sid and sid.book.remove(b.get("name") or ""))
+                return {"ok": ok, "msg": "Voz borrada." if ok else "No encuentro esa voz."}
+            on = bool(b.get("on"))
+            st = voice_id.voices_status()
+            if on and not st["voices"]:
+                return {"ok": False, "msg": "Primero registre al menos una voz (la suya)."}
+            set_setting("voice_lock", {"on": on})
+            return {"ok": True, "msg": "Lumi solo responderá a las voces registradas." if on else "Lumi responde a cualquier persona."}
         if a == "auto_charge_save":
             set_setting("auto_charge", {"on": bool(b.get("on")), "method": (b.get("method") or "").strip(),
                                         "after_min": max(0, int(_f(b.get("after_min"), 15)))})

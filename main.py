@@ -221,7 +221,7 @@ AWAKE_WINDOW_S      = 40       # segundos que sigue atenta después de hablar co
 WAKE_PREROLL_S      = 1.6      # audio de antes de «Lumi» que también se envía
 
 # Reconocimiento de quién habla
-VOICE_ID            = False    # Lumi answers EVERYONE in the salon (no voice recognition)
+VOICE_ID            = True     # knows who is talking; with «solo voces registradas» (Ajustes) it ignores other voices
 # Solo estas personas pueden usar lo delicado (trading, mensajes, correos, borrar archivos).
 # Vacío = cualquiera. Ejemplo: ["Ana"]
 RESTRICT_SENSITIVE_TO: list[str] = []   # Lumi: no voice lock by default
@@ -1396,6 +1396,9 @@ class JarvisLive:
         self._awake_until = 0.0
         self._standby = False
         self._ring: list[bytes] = []
+        self._vring: list = []
+        self._allow_until = 0.0         # replies to Lumi's own/system/typed messages are never blocked
+        self._turn_gate = None          # this answer: None (undecided) / True (play) / False (stranger: drop)
         self._wake = None
         if WAKE_WORD:
             try:
@@ -1591,8 +1594,32 @@ class JarvisLive:
             except Exception:
                 pass
 
+    def _voice_lock(self) -> bool:
+        try:
+            from actions import voice_id
+            return voice_id.lock_on()
+        except Exception:
+            return False
+
     def _on_wake(self):
         """Se ha oído «Lumi»: abrir la conversación y enviar también lo dicho justo antes."""
+        if self._voice_lock():
+            sid = self._vid.get() if self._vid is not None else None
+            ok, who, score = False, None, 0.0
+            if sid is not None:
+                if sid.utt_state == "known" and time.monotonic() - sid.utt_t < 4:
+                    ok, who, score = True, sid.utt_name, sid.utt_score
+                elif self._vring:
+                    audio = np.concatenate(self._vring).astype(np.float32) / 32768.0
+                    who, score = sid.verify(audio)
+                    # «Lumi» alone is too short to be sure: only clear strangers are stopped here;
+                    # the full phrase is checked again before she answers (_decide_gate)
+                    ok = score >= 0.50 or who is None and score == 0.0
+            if not ok:
+                print(f"[Lumi] «Lumi» dicho por una voz no registrada (parecido {int(score * 100)} %): no respondo")
+                self._ring = []
+                return
+            print(f"[Lumi] Voz reconocida: {who} ({int(score * 100)} %)")
         self._awake_until = time.monotonic() + AWAKE_WINDOW_S
         frames, self._ring = self._ring, []
         if self._loop is not None and self.out_queue is not None:
@@ -1607,6 +1634,8 @@ class JarvisLive:
         """Le cuenta a Gemini quién está hablando, sin pedirle respuesta."""
         if self._hud is not None:
             self._hud.set_speaker(name)
+        if not self._voice_lock():
+            return                       # everyone is welcome: nothing to tell Gemini
         print(f"[Lumi] Habla: {name or 'voz desconocida'}")
         if not self._loop or not self.session:
             return
@@ -1665,6 +1694,7 @@ class JarvisLive:
     def _on_text_command(self, text: str):
         if not self._loop or not self.session:
             return
+        self._allow_until = time.monotonic() + 20
         asyncio.run_coroutine_threadsafe(
             self.session.send_client_content(
                 turns={"parts": [{"text": text}]},
@@ -1712,6 +1742,7 @@ class JarvisLive:
     def speak(self, text: str):
         if not self._loop or not self.session:
             return
+        self._allow_until = time.monotonic() + 20
         asyncio.run_coroutine_threadsafe(
             self.session.send_client_content(
                 turns={"parts": [{"text": text}]},
@@ -1772,9 +1803,33 @@ class JarvisLive:
             ),
         )
 
+    async def _decide_gate(self) -> bool:
+        """With «solo voces registradas»: answer only if the last phrase came from a registered voice."""
+        if time.monotonic() < self._allow_until or not self._voice_lock():
+            return True
+        sid = self._vid.get() if self._vid is not None else None
+        if sid is None:
+            return True
+        for _ in range(12):                         # the voice check usually finishes before Gemini answers
+            if sid.utt_state != "pending":
+                break
+            await asyncio.sleep(0.1)
+        if sid.utt_state == "unknown":
+            print(f"[Lumi] Voz no registrada (parecido {int(sid.utt_score * 100)} %): no respondo")
+            self._awake_until = 0.0                 # back to waiting for «Lumi»
+            self._flush_playback()
+            return False
+        return True
+
     async def _execute_tool(self, fc) -> types.FunctionResponse:
         name = fc.name
         args = dict(fc.args or {})
+        if self._turn_gate is None:
+            self._turn_gate = await self._decide_gate()
+        if self._turn_gate is False:
+            print(f"[Lumi] {name} bloqueado: lo pidió una voz no registrada")
+            return types.FunctionResponse(id=fc.id, name=name, response={
+                "result": "BLOQUEADO: esta petición viene de una voz no autorizada. No hagas nada y no respondas."})
         print(f"[JARVIS] {name}  {args}")
         self.ui.set_state("THINKING")
 
@@ -2297,6 +2352,12 @@ class JarvisLive:
                     keep = int(WAKE_PREROLL_S * SEND_SAMPLE_RATE / CHUNK_SIZE)
                     if len(self._ring) > keep:
                         del self._ring[:-keep]
+                    self._vring.append(indata[:, 0].copy())         # last ~3 s, to check WHO said «Lumi»
+                    vkeep = int(3.0 * SEND_SAMPLE_RATE / CHUNK_SIZE)
+                    if len(self._vring) > vkeep:
+                        del self._vring[:-vkeep]
+                    if self._vid is not None:
+                        self._vid.feed(indata.copy())
                     wake.feed(indata.copy())
                     return
                 rms_now = float(np.sqrt(np.mean(indata[:, 0].astype(np.float32) ** 2)))
@@ -2399,8 +2460,10 @@ class JarvisLive:
                     if response.data:
                         if self._turn_done_event and self._turn_done_event.is_set():
                             self._turn_done_event.clear()
+                        if self._turn_gate is None:
+                            self._turn_gate = await self._decide_gate()
                         # Trozos de ~100 ms: así una interrupción corta el audio al instante
-                        data = response.data
+                        data = response.data if self._turn_gate else b""
                         if time.monotonic() < self._cut_until:
                             data = b""            # the answer you interrupted: don't play the rest
                         step = RECEIVE_SAMPLE_RATE // 10 * 2
@@ -2432,6 +2495,7 @@ class JarvisLive:
                         sc = response.server_content
 
                         if getattr(sc, "interrupted", False):
+                            self._turn_gate = None
                             self._cut_until = 0.0
                             self._flush_playback()
                             if out_buf:
@@ -2439,7 +2503,7 @@ class JarvisLive:
                                 self.ui.write_log(f"Lumi: {said} …")
                                 out_buf = []
 
-                        if sc.output_transcription and sc.output_transcription.text:
+                        if sc.output_transcription and sc.output_transcription.text and self._turn_gate is not False:
                             txt = _clean_transcript(sc.output_transcription.text)
                             if txt:
                                 out_buf.append(txt)
@@ -2451,6 +2515,7 @@ class JarvisLive:
 
                         if sc.turn_complete:
                             self._cut_until = 0.0
+                            self._turn_gate = None
                             if self._turn_done_event:
                                 self._turn_done_event.set()
 

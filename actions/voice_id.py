@@ -48,14 +48,23 @@ VOICES_DIR = _base_dir() / "voices"
 
 # ═══════════════════════════ CODIFICADOR DE VOZ ═══════════════════════════
 class ResemblyzerEncoder:
-    """Convierte audio (float32, 16 kHz) en una 'huella' de 256 números."""
+    """Convierte audio (float32, 16 kHz) en una 'huella' de 256 números.
+    Usa la versión en numpy (sin PyTorch, ligera para el Mac); si no está, la librería resemblyzer."""
 
     def __init__(self):
-        from resemblyzer import VoiceEncoder, preprocess_wav
-        self._pre = preprocess_wav
-        self._enc = VoiceEncoder("cpu", verbose=False)
+        try:
+            from actions import voice_encoder_np
+            voice_encoder_np._weights()
+            self._np = voice_encoder_np
+        except Exception:
+            self._np = None
+            from resemblyzer import VoiceEncoder, preprocess_wav
+            self._pre = preprocess_wav
+            self._enc = VoiceEncoder("cpu", verbose=False)
 
     def embed(self, audio: np.ndarray) -> np.ndarray | None:
+        if self._np is not None:
+            return self._np.embed(audio.astype(np.float32))
         wav = self._pre(audio.astype(np.float32))
         if len(wav) < SAMPLE_RATE * 0.8:          # casi todo era silencio
             return None
@@ -136,6 +145,14 @@ class VoiceBook:
             return name, best
         return None, best
 
+    def best(self, emb: np.ndarray) -> tuple[str | None, float]:
+        """Closest registered voice and its score, without the margin rule (for «is it an authorised voice?»)."""
+        if not self.voices:
+            return None, 0.0
+        emb = emb / (np.linalg.norm(emb) + 1e-9)
+        score, name = max((float(np.dot(emb, v)), n) for n, v in self.voices.items())
+        return name, score
+
 
 # ═══════════════════════════ RECONOCEDOR ═══════════════════════════
 class SpeakerID:
@@ -156,6 +173,11 @@ class SpeakerID:
         self._reset_vad()
         self._noise = 300.0
         self._enroll: dict | None = None
+        self.utt_state = "none"            # last phrase: none | pending | known | unknown
+        self.utt_name: str | None = None
+        self.utt_score = 0.0
+        self.utt_t = 0.0                   # when the last phrase started
+        self.enroll_progress = 0.0
         if encoder is None:
             threading.Thread(target=self._load_encoder, daemon=True, name="voice-load").start()
         threading.Thread(target=self._work, daemon=True, name="voice-id").start()
@@ -192,6 +214,8 @@ class SpeakerID:
             return
 
         if loud:
+            if not self._in_speech:
+                self.utt_state, self.utt_t = "pending", time.monotonic()
             self._in_speech = True
             self._voiced += block
             self._silent = 0.0
@@ -206,6 +230,10 @@ class SpeakerID:
         if self._in_speech and self._silent >= END_SILENCE_S:
             if self._voiced >= FIRST_GUESS_S * 2:            # frase larga: confirmar con más audio
                 self._submit(np.concatenate(self._buf), "final")
+            elif self._voiced >= 0.5 and (not self._guessed or self.utt_state == "pending"):
+                self._submit(np.concatenate(self._buf), "final")   # short phrase / unclear first guess
+            elif self.utt_state == "pending" and self._voiced < 0.5:
+                self.utt_state = "none"                            # just a noise
             self._reset_vad()
 
     def _submit(self, audio: np.ndarray, kind: str):
@@ -227,6 +255,11 @@ class SpeakerID:
             if emb is None:
                 continue
             name, score = self.book.identify(emb)
+            near, nscore = self.book.best(emb)
+            if nscore >= MATCH_THRESHOLD:
+                self.utt_state, self.utt_name, self.utt_score = "known", (name or near), nscore
+            elif kind != "first" or nscore < MATCH_THRESHOLD - 0.08:
+                self.utt_state, self.utt_name, self.utt_score = "unknown", None, nscore
             self._set_current(name, score)
 
     def _set_current(self, name, score: float = 1.0):
@@ -245,8 +278,21 @@ class SpeakerID:
     def is_enrolling(self) -> bool:
         return self._enroll is not None
 
+    def verify(self, audio_f32: np.ndarray) -> tuple[str | None, float]:
+        """Is this short bit of audio (e.g. the «Lumi» that woke her up) an authorised voice?"""
+        if not self.ready or not self.book.voices:
+            return None, 0.0
+        try:
+            emb = self.encoder.embed(audio_f32)
+        except Exception:
+            return None, 0.0
+        if emb is None:
+            return None, 0.0
+        return self.book.best(emb)
+
     def _feed_enroll(self, x: np.ndarray, loud: bool, block: float):
         e = self._enroll
+        self.enroll_progress = min(1.0, e["voiced"] / ENROLL_SPEECH_S)
         if loud:
             e["voiced"] += block
         e["audio"].append(x)
@@ -307,6 +353,52 @@ def is_enrolling() -> bool:
 def feed(frames: np.ndarray):
     if _sid is not None:
         _sid.feed(frames)
+
+
+def lock_on() -> bool:
+    """«Only answer registered voices» is on and there is at least one registered voice."""
+    try:
+        from actions import salon
+        if not (salon.get_setting("voice_lock", {}) or {}).get("on"):
+            return False
+    except Exception:
+        return False
+    return _sid is not None and _sid.ready and bool(_sid.book.voices)
+
+
+_enroll_status: dict = {}
+
+
+def enroll_start(name: str) -> dict:
+    if _sid is None:
+        return {"ok": False, "msg": "El reconocimiento de voz aún está arrancando. Pruebe en unos segundos."}
+    if _sid.is_enrolling():
+        return {"ok": False, "msg": "Ya estoy grabando una voz."}
+    name = (name or "").strip()
+    if not name:
+        return {"ok": False, "msg": "Escriba el nombre de la persona."}
+    _enroll_status.clear()
+    _enroll_status.update({"name": name, "state": "recording", "msg": ""})
+
+    def done(ok, who, msg):
+        _enroll_status.update({"state": "ok" if ok else "error", "msg": msg})
+    _sid.start_enroll(name, done)
+    return {"ok": True, "msg": f"Grabando la voz de {name}: que hable de forma continua unos 10 segundos."}
+
+
+def voices_status() -> dict:
+    vs = []
+    if _sid is not None:
+        vs = [{"name": n, "samples": _sid.book.samples.get(n, 1)} for n in _sid.book.voices]
+    st = dict(_enroll_status)
+    if _sid is not None and _sid.is_enrolling():
+        st["state"], st["progress"] = "recording", round(_sid.enroll_progress, 2)
+    try:
+        from actions import salon
+        on = bool((salon.get_setting("voice_lock", {}) or {}).get("on"))
+    except Exception:
+        on = False
+    return {"ready": bool(_sid and _sid.ready), "voices": vs, "lock": on, "enroll": st}
 
 
 def voice_id_tool(parameters: dict, player=None, speak=None) -> str:
