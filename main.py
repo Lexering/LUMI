@@ -305,7 +305,7 @@ from server import run_in_background, emit_log
 from actions.conversation_history import save_message, get_today_history, get_history_summary
 from actions.alberto_agents import TOOL_DECLARATIONS as AGENT_TOOLS, handle_tool_async as agents_handle_tool
 # Lumi: tools of the original assistant that make no sense in a salon
-DISABLED_TOOLS = {"trading_bot", "shopify", "game_updater", "replica_hq"}
+DISABLED_TOOLS = {"trading_bot", "shopify", "game_updater", "replica_hq", "alberto_window"}   # the window stays hidden: everything is on the wallpaper
 TRADING_TOOL = {"name": "trading_bot", "description": "disabled", "parameters": {"type": "OBJECT", "properties": {}}}
 trading_action = lambda *a, **k: "Not available in Lumi."
 try:

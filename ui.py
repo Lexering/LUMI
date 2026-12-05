@@ -1358,7 +1358,10 @@ class JarvisUI:
         self._app = QApplication.instance() or QApplication(sys.argv)
         self._app.setStyle("Fusion")
         self._win = MainWindow(face_path)
-        self._win.show()
+        # Lumi runs in the background (wallpaper + menu bar): the window only opens by itself when the key is
+        # missing, never after a restart or an update. It can still be opened from the menu bar icon.
+        if not self._win._ready:
+            self._win.show()
         self.root = _RootShim(self._app)
 
     @property
