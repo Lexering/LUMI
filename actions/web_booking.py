@@ -189,15 +189,50 @@ def availability() -> dict:
             "slots": slots}
 
 
-def _admin(method: str, path: str, body=None):
+def _kv(method: str, key: str, value: str | None = None, ttl: int | None = None):
+    """Reads/writes the page's storage through api.cloudflare.com (not through the *.workers.dev address:
+    some Macs can't open a TLS connection to new workers.dev names from Python)."""
     import requests
-    c, k = cfg(), _keys()
-    if not (c.get("url") and k.get("web_booking_admin")):
+    k = _keys()
+    acc, tok, kv = k.get("cloudflare_account_id"), k.get("cloudflare_workers_token"), k.get("web_booking_kv")
+    if not (acc and tok and kv):
         raise RuntimeError("la página no está creada")
-    r = requests.request(method, c["url"] + path, headers={"x-admin-key": k["web_booking_admin"]}, json=body, timeout=30)
-    if r.status_code == 403:
-        raise RuntimeError("la clave de la página no coincide (vuelva a pulsar «Crear / actualizar la página»)")
-    return r.json()
+    url = f"{API}/accounts/{acc}/storage/kv/namespaces/{kv}/values/{requests.utils.quote(key, safe='')}"
+    try:
+        if method == "GET":
+            r = requests.get(url, headers={"Authorization": f"Bearer {tok}"}, timeout=30)
+            if r.status_code == 404:
+                return None
+        else:
+            r = requests.put(url, headers={"Authorization": f"Bearer {tok}", "Content-Type": "text/plain"},
+                             params={"expiration_ttl": ttl} if ttl else None, data=(value or "").encode("utf-8"), timeout=30)
+    except Exception as e:
+        raise RuntimeError(f"sin conexión con Cloudflare ({type(e).__name__})") from None
+    if r.status_code in (401, 403):
+        raise RuntimeError("el token de Cloudflare no tiene permiso (vuelva a crear el token con la plantilla «Edit Cloudflare Workers»)")
+    if r.status_code >= 400:
+        raise RuntimeError(f"Cloudflare respondió {r.status_code}: {r.text[:120]}")
+    return r.text if method == "GET" else True
+
+
+def _admin(method: str, path: str, body=None):
+    """Same operations the page offers to Lumi, done directly on its storage."""
+    if path == "/api/admin/sync":
+        _kv("PUT", "data", json.dumps({**(body or {}), "synced": int(time.time() * 1000)}, ensure_ascii=False))
+        return {"ok": True}
+    if path == "/api/admin/pending":
+        raw = _kv("GET", "queue")
+        return {"ok": True, "items": json.loads(raw) if raw else []}
+    if path == "/api/admin/ack":
+        results = (body or {}).get("results") or []
+        for r in results:
+            _kv("PUT", "res:" + r["id"], json.dumps(r, ensure_ascii=False), ttl=7 * 86400)
+        done = {r["id"] for r in results}
+        raw = _kv("GET", "queue")                      # read again just before writing: keep anything new
+        q = [x for x in (json.loads(raw) if raw else []) if x.get("id") not in done]
+        _kv("PUT", "queue", json.dumps(q, ensure_ascii=False))
+        return {"ok": True, "left": len(q)}
+    raise RuntimeError("operación desconocida")
 
 
 def _process(items: list[dict]) -> list[dict]:
@@ -260,10 +295,20 @@ def sync_once(force: bool = False) -> dict:
     except Exception:
         pass
     try:
+        from actions import salon
         pend = _admin("GET", "/api/admin/pending").get("items") or []
-        if pend:
-            res = _process(pend)
-            _admin("POST", "/api/admin/ack", {"results": res})
+        done_ids = salon.get_setting("web_done_ids", []) or []
+        new = [x for x in pend if x.get("id") not in done_ids]       # storage can be a few seconds behind
+        stale = [x for x in pend if x.get("id") in done_ids]
+        if new or stale:
+            res = _process(new) if new else []
+            salon.set_setting("web_done_ids", (done_ids + [r["id"] for r in res])[-500:])
+            if res:
+                _admin("POST", "/api/admin/ack", {"results": res})
+            elif stale:                                              # only old ones left: just clean the queue
+                raw = _kv("GET", "queue")
+                q = [x for x in (json.loads(raw) if raw else []) if x.get("id") not in set(done_ids)]
+                _kv("PUT", "queue", json.dumps(q, ensure_ascii=False))
             got = len(res)
             force = True
         data = availability()
