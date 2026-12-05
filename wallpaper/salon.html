@@ -93,6 +93,38 @@
   .setgrid .box[hidden] { display: none !important; }
   @media (max-width: 900px) { .setgrid { grid-template-columns: 1fr; } }
   [hidden] { display: none !important; }
+  .cl-list { max-height: calc(100vh - 290px); overflow-y: auto; }
+  .cl-row { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; padding: 9px 10px; border-radius: 10px; cursor: pointer; border: 1px solid transparent; }
+  .cl-row:hover { background: rgba(255,255,255,.03); } .cl-row.sel { background: rgba(201,192,143,.12); border-color: rgba(201,192,143,.3); }
+  .cl-row .nm { color: var(--cream); font-weight: 500; } .cl-row .sb { color: var(--dim); font-size: 12.5px; grid-column: 1 / -1; }
+  .cl-row .ic { font-size: 13px; color: var(--dim); white-space: nowrap; }
+  .cl-head { display: flex; align-items: flex-start; gap: 14px; flex-wrap: wrap; }
+  .cl-head h2 { font: 500 28px var(--serif); color: var(--cream); margin: 0; flex: 1; }
+  .alrg { background: rgba(255,120,120,.12); border: 1px solid rgba(255,138,138,.4); color: #ffc4c4; border-radius: 10px; padding: 8px 12px; margin-top: 10px; }
+  .minis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 14px 0 4px; }
+  .minis div { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; } .minis b { display: block; font: 500 19px var(--serif); color: var(--cream); } .minis span { font-size: 11.5px; color: var(--dim); }
+  .fm { padding: 8px 0; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; }
+  .fm:last-child { border-bottom: 0; } .fm .f { color: var(--cream); } .fm small { color: var(--dim); font-size: 12px; grid-column: 1; }
+  .ph-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px; }
+  .ph { position: relative; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); aspect-ratio: 3/4; background: #000; }
+  .ph img { width: 100%; height: 100%; object-fit: cover; display: block; cursor: zoom-in; }
+  .ph .k { position: absolute; left: 6px; top: 6px; background: rgba(0,0,0,.6); color: var(--cream); font-size: 11px; padding: 2px 7px; border-radius: 99px; }
+  .ph button { position: absolute; right: 6px; top: 6px; }
+  .bars { display: flex; align-items: flex-end; gap: 3px; height: 170px; padding-top: 18px; }
+  .bars .bc { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; min-width: 0; }
+  .bars .bb { width: 100%; background: var(--rose); border-radius: 4px 4px 0 0; min-height: 2px; position: relative; }
+  .bars .bb.zero { background: rgba(201,192,143,.18); } .bars .bb.fut { background: rgba(201,192,143,.08); }
+  .bars .bb:hover::after { content: attr(data-v); position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); font-size: 11px; color: var(--cream); white-space: nowrap; margin-bottom: 3px; }
+  .bars .bl { font-size: 10.5px; color: var(--dim); margin-top: 5px; } .bars .bl.we { color: var(--gold); }
+  .hbar { display: grid; grid-template-columns: 1fr 120px auto; gap: 10px; align-items: center; padding: 6px 0; }
+  .hbar .tr { height: 8px; background: rgba(0,0,0,.35); border-radius: 4px; overflow: hidden; } .hbar .tr i { display: block; height: 100%; background: var(--rose); }
+  .hbar .v { font-variant-numeric: tabular-nums; color: var(--cream); white-space: nowrap; font-size: 14px; }
+  .hbar small { color: var(--dim); font-size: 12px; }
+  .heat { display: grid; gap: 3px; font-size: 11px; color: var(--dim); }
+  .heat .hc { height: 22px; border-radius: 4px; background: rgba(201,192,143,.06); }
+  .delta { font-size: 12px; margin-left: 6px; } .delta.up { color: var(--ok); } .delta.down { color: #ffb3b3; }
+  .cz-text { white-space: pre-wrap; font: 13.5px/1.55 var(--sans); color: var(--text); background: rgba(0,0,0,.25); border-radius: 10px; padding: 12px; margin-top: 12px; }
+  .svp { grid-column: 1 / -1; } .svp-row { display: grid; grid-template-columns: 1fr 90px 70px auto; gap: 8px; align-items: center; margin-top: 6px; }
   .cal-box { padding-bottom: 14px; } .cal-box .daybar { margin-bottom: 12px; }
   .cal-total { color: var(--dim); font-size: 13px; margin-right: 6px; }
   .cal { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
@@ -160,9 +192,11 @@
   <h1>Salón</h1>
   <nav>
     <button data-tab="agenda" type="button">Agenda</button>
+    <button data-tab="clients" type="button">Clientas</button>
     <button data-tab="cash" type="button">Caja</button>
     <button data-tab="stock" type="button">Stock</button>
     <button data-tab="recipes" type="button">Recetas</button>
+    <button data-tab="reports" type="button">Informes</button>
     <button data-tab="settings" type="button">Ajustes</button>
   </nav>
   <button class="close" id="close" type="button" aria-label="Cerrar">✕</button>
@@ -228,6 +262,27 @@
     </div>
   </section>
 
+  <!-- ───────── CLIENTAS ───────── -->
+  <section class="tab" id="tab-clients">
+    <div class="grid" style="grid-template-columns: 1fr 1.6fr">
+      <div class="box">
+        <h3>Clientas <span class="sp"></span><span id="cl-count" style="letter-spacing:0;text-transform:none"></span></h3>
+        <div style="display:flex;gap:8px;margin-bottom:10px">
+          <div class="search" style="flex:1"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="cl-q" placeholder="Buscar por nombre o teléfono" aria-label="Buscar clienta"></div>
+          <button class="b pri" type="button" id="cl-new">+ Nueva</button>
+        </div>
+        <div class="chips" id="cl-filter" style="margin-bottom:10px">
+          <button class="chip sel" type="button" data-f="all">Todas</button>
+          <button class="chip" type="button" data-f="recent">Recientes</button>
+          <button class="chip" type="button" data-f="lost">+2 meses sin venir</button>
+          <button class="chip" type="button" data-f="bday">Cumpleaños este mes</button>
+        </div>
+        <div id="cl-list" class="cl-list"></div>
+      </div>
+      <div id="cl-detail"><div class="box"><div class="empty">Elija una clienta de la lista o pulse «+ Nueva».</div></div></div>
+    </div>
+  </section>
+
   <!-- ───────── CAJA ───────── -->
   <section class="tab" id="tab-cash">
     <div class="stats" id="c-stats"></div>
@@ -261,6 +316,26 @@
           <h3>Historial por días <span class="sp"></span><span style="letter-spacing:0;text-transform:none">toque un día para ver sus tickets</span></h3>
           <div id="c-history" style="overflow-x:auto"></div>
         </div>
+  </section>
+
+  <!-- ───────── INFORMES ───────── -->
+  <section class="tab" id="tab-reports">
+    <div class="chips" id="rp-period" style="margin-bottom:16px">
+      <button class="chip sel" type="button" data-p="month">Este mes</button>
+      <button class="chip" type="button" data-p="last_month">Mes pasado</button>
+      <button class="chip" type="button" data-p="week">Esta semana</button>
+      <button class="chip" type="button" data-p="3m">Últimos 3 meses</button>
+      <button class="chip" type="button" data-p="year">Este año</button>
+    </div>
+    <div class="stats st6" id="rp-kpis"></div>
+    <div class="box" style="margin-top:16px"><h3 id="rp-chart-t">Ingresos por día</h3><div id="rp-chart" class="bars"></div></div>
+    <div class="grid" style="margin-top:16px;grid-template-columns:1fr 1fr">
+      <div class="box"><h3>Servicios que más facturan</h3><div id="rp-services"></div></div>
+      <div class="box"><h3>Por profesional</h3><div id="rp-staff"></div></div>
+      <div class="box"><h3>Días y horas con más citas</h3><div id="rp-heat"></div></div>
+      <div><div class="box"><h3>Formas de pago</h3><div id="rp-methods"></div></div>
+        <div class="box" style="margin-top:16px"><h3>Productos que más se gastan</h3><div id="rp-products"></div></div></div>
+    </div>
   </section>
 
   <!-- ───────── STOCK ───────── -->
@@ -387,7 +462,7 @@
       <button class="chip sel" type="button" data-sec="salon">Salón</button>
       <button class="chip" type="button" data-sec="servicios">Servicios y precios</button>
       <button class="chip" type="button" data-sec="conex">Conexiones</button>
-      <button class="chip" type="button" data-sec="sistema">Actualizaciones</button>
+      <button class="chip" type="button" data-sec="sistema">Copias y actualizaciones</button>
     </div>
     <div class="setgrid">
       <div style="display:contents">
@@ -457,6 +532,24 @@
             <button class="b" type="submit">Guardar</button>
           </form>
         </div>
+        <div class="box" data-sec="salon">
+          <h3>Cierre del día</h3>
+          <label style="display:flex;gap:8px;align-items:center;margin:0 0 8px"><input type="checkbox" id="cz-on" style="width:auto"> Enviar un resumen al cerrar el salón</label>
+          <div class="row2">
+            <div><label for="cz-time">Hora (vacío = 10 min antes de cerrar)</label><input type="time" id="cz-time"></div>
+            <div><label>Por dónde</label>
+              <label style="display:flex;gap:8px;align-items:center;margin:6px 0 0;color:var(--text)"><input type="checkbox" id="cz-voice" style="width:auto"> Que Lumi lo diga</label>
+              <label style="display:flex;gap:8px;align-items:center;margin:4px 0 0;color:var(--text)"><input type="checkbox" id="cz-tg" style="width:auto"> Por Telegram</label></div>
+          </div>
+          <div class="btns"><button class="b pri" type="button" id="cz-save">Guardar</button><button class="b" type="button" id="cz-view">Ver el de hoy</button><button class="b" type="button" id="cz-send">Enviar ahora</button></div>
+          <pre id="cz-text" class="cz-text" hidden></pre>
+        </div>
+        <div class="box" data-sec="sistema">
+          <h3>Copias de seguridad</h3>
+          <div id="bk-info" class="hint" style="margin:0 0 8px"></div>
+          <div class="btns" style="margin-top:0"><button class="b pri" type="button" id="bk-now">Hacer copia ahora</button></div>
+          <div id="bk-list" style="margin-top:12px"></div>
+        </div>
         <div class="box" data-sec="sistema">
           <h3>Actualizaciones</h3>
           <div style="display:flex;gap:10px;align-items:center"><span id="upd-info" style="flex:1">…</span><button class="b" id="upd-btn" type="button">Buscar actualización</button></div>
@@ -507,7 +600,7 @@
   function show(t) {
     tab = t; document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === t));
     document.querySelectorAll("section.tab").forEach(s => s.classList.toggle("on", s.id === "tab-" + t));
-    ({ agenda: loadDay, cash: loadCash, stock: loadStock, recipes: loadRecipes, settings: loadSettings })[t]();
+    ({ agenda: loadDay, clients: loadClients, cash: loadCash, stock: loadStock, recipes: loadRecipes, reports: loadReport, settings: loadSettings })[t]();
   }
   document.querySelectorAll("nav button").forEach(b => b.onclick = () => show(b.dataset.tab));
   $("close").onclick = () => { if (embedded) parent.postMessage("lumi-close", "*"); else window.close(); };
@@ -616,7 +709,7 @@
         <div class="t">${a.t}</div>
         <div><div class="c">${esc(a.client || "—")}</div><div class="s">${esc(a.service)}${a.staff ? " · " + esc(a.staff) : ""} · ${money(a.price)}
           ${a.allergies ? `<span class="al"> · ⚠ ${esc(a.allergies)}</span>` : ""}${a.status === "done" ? " · cobrada" : a.status === "noshow" ? " · no vino" : ""}</div></div>
-        <div class="acts">${a.status === "done" || a.status === "noshow" ? "" : `<button class="b sm" data-do="charge">Cobrar</button>
+        <div class="acts">${a.client_id ? `<button class="b sm" data-do="ficha">Ficha</button>` : ""}${a.status === "done" || a.status === "noshow" ? "" : `<button class="b sm" data-do="charge">Cobrar</button>
           <button class="b sm" data-do="edit">Editar</button>
           <button class="b sm danger" data-do="cancel">Anular</button>`}</div>
         ${a.notes ? `<div class="s" style="grid-column:2/-1">📝 ${esc(a.notes)}</div>` : ""}
@@ -626,6 +719,7 @@
       row.querySelectorAll("[data-do]").forEach(btn => btn.onclick = async () => {
         if (btn.dataset.do === "cancel") { if (!armed(btn)) return; const r = await act({ action: "cancel", id: a.id }); if (r.ok) { loadDay(); loadCal(); } }
         else if (btn.dataset.do === "edit") editForm(row, a);
+        else if (btn.dataset.do === "ficha") { clSel = a.client_id; show("clients"); }
         else chargeForm(row, a, loadDay);
       });
     });
@@ -867,6 +961,143 @@
   };
 
 
+  // ───────── clientas ─────────
+  let clients = [], clSel = params.get("tab") === "clients" && params.get("item") ? +params.get("item") : null, clFilter = "all";
+  async function loadClients() {
+    let d; try { d = await get("/salon_panel?kind=clients"); } catch { toast("Lumi no responde", true); return; }
+    clients = d.items; renderClients();
+    if (clSel) openClient(clSel);
+  }
+  document.querySelectorAll("#cl-filter .chip").forEach(c => c.onclick = () => { clFilter = c.dataset.f; document.querySelectorAll("#cl-filter .chip").forEach(x => x.classList.toggle("sel", x === c)); renderClients(); });
+  $("cl-q").oninput = () => renderClients();
+  const fdate = s => s ? s.slice(8, 10) + "/" + s.slice(5, 7) + "/" + s.slice(0, 4) : "";
+  function renderClients() {
+    const qy = norm($("cl-q").value.trim()), lim = new Date(Date.now() - 60 * 864e5).toISOString().slice(0, 10);
+    let rows = clients.filter(c => !qy || norm(c.name + " " + c.phone).includes(qy));
+    if (clFilter === "recent") rows = rows.filter(c => c.last_visit).sort((a, b) => b.last_visit.localeCompare(a.last_visit));
+    if (clFilter === "lost") rows = rows.filter(c => c.last_visit && c.last_visit < lim && !c.nxt);
+    if (clFilter === "bday") rows = rows.filter(c => c.bday_month);
+    $("cl-count").textContent = `${clients.length} en total`;
+    $("cl-list").innerHTML = rows.length ? rows.map(c => `<div class="cl-row ${c.id === clSel ? "sel" : ""}" data-id="${c.id}">
+        <span class="nm">${esc(c.name)}</span><span class="ic">${c.allergy ? "⚠ " : ""}${c.bday_month ? "🎂 " : ""}${c.nxt ? "📅" : ""}</span>
+        <span class="sb">${[c.phone, c.last_visit ? "última visita " + fdate(c.last_visit) : "sin visitas", c.visits ? c.visits + " visita" + (c.visits === 1 ? "" : "s") : ""].filter(Boolean).map(esc).join(" · ")}</span></div>`).join("")
+      : `<div class="empty">${clients.length ? "Nadie coincide." : "Todavía no hay clientas. Se crean solas al reservar, o con «+ Nueva»."}</div>`;
+    $("cl-list").querySelectorAll(".cl-row").forEach(r => r.onclick = () => openClient(+r.dataset.id));
+  }
+  $("cl-new").onclick = () => { clSel = null; renderClients(); clientForm(null); };
+  async function openClient(id) {
+    clSel = id; renderClients();
+    let d; try { d = await get(`/salon_panel?kind=client&date=${id}`); } catch { return; }
+    if (!d.ok) { $("cl-detail").innerHTML = `<div class="box"><div class="empty">${esc(d.msg || "No encontrada")}</div></div>`; return; }
+    clientView(d);
+  }
+  const STAT = { done: "atendida", noshow: "no vino", cancelled: "anulada", booked: "reservada", confirmed: "confirmada" };
+  function clientView(d) {
+    const c = d.client;
+    $("cl-detail").innerHTML = `<div class="box">
+        <div class="cl-head"><h2>${esc(c.name)}</h2><button class="b sm" id="cd-edit">Editar ficha</button><button class="b sm pri" id="cd-book">Reservar cita</button></div>
+        <div class="s" style="color:var(--dim);margin-top:4px">${[c.phone, c.email, c.birthday ? "🎂 " + fdate(c.birthday).slice(0, 5) : ""].filter(Boolean).map(esc).join(" · ") || "Sin datos de contacto"}</div>
+        ${c.allergies ? `<div class="alrg">⚠ Alergias / sensibilidades: <b>${esc(c.allergies)}</b></div>` : ""}
+        <div class="minis"><div><b>${d.n_done}</b><span>visitas</span></div><div><b>${money(d.spent)}</b><span>gastado</span></div>
+          <div><b>${d.every_days ? "cada " + d.every_days + " d" : "—"}</b><span>suele venir</span></div><div><b>${d.next ? esc(d.next.d.slice(8, 10) + "/" + d.next.d.slice(5, 7)) : "—"}</b><span>próxima cita</span></div></div>
+        ${c.preferences ? `<div class="s" style="margin-top:8px"><b style="color:var(--cream)">Preferencias:</b> ${esc(c.preferences)}</div>` : ""}
+        ${c.notes ? `<div class="s" style="margin-top:6px;white-space:pre-wrap"><b style="color:var(--cream)">Notas:</b> ${esc(c.notes)}</div>` : ""}
+      </div>
+      <div class="box" style="margin-top:16px"><h3>Fórmulas de color</h3>
+        <form id="fm-add" style="display:grid;grid-template-columns:1fr 160px auto;gap:8px" autocomplete="off">
+          <input id="fm-text" placeholder="Majirel 7.1 30 g + oxidante 20 vol 45 ml · 35 min" required aria-label="Fórmula">
+          <input id="fm-svc" placeholder="Servicio (opcional)" list="fm-svcs" aria-label="Servicio"><datalist id="fm-svcs">${meta.services.map(s => `<option value="${esc(s.name)}">`).join("")}</datalist>
+          <button class="b pri" type="submit">Apuntar</button></form>
+        <div id="fm-list" style="margin-top:8px">${d.formulas.length ? d.formulas.map(f => `<div class="fm"><span class="f">${esc(f.formula)}</span>
+          <button class="b sm danger" data-fdel="${f.id}">Borrar</button><small>${fdate(f.ts.slice(0, 10))}${f.service ? " · " + esc(f.service) : ""}${f.staff ? " · " + esc(f.staff) : ""}</small></div>`).join("") : `<div class="empty">Todavía no hay fórmulas apuntadas.</div>`}</div>
+      </div>
+      <div class="box" style="margin-top:16px"><h3>Fotos antes / después</h3>
+        ${c.consent_photos ? `<div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
+            <select id="ph-kind" style="width:auto"><option value="antes">Antes</option><option value="después">Después</option><option value="referencia">Referencia</option></select>
+            <label class="b" style="margin:0;cursor:pointer">Añadir foto<input type="file" id="ph-file" accept="image/*" multiple hidden></label></div>
+          <div class="ph-grid">${d.photos.length ? d.photos.map(p => `<div class="ph"><img src="${BASE}/salon_photo?id=${p.id}&t=${encodeURIComponent(AUTH["X-Lumi-Token"])}" alt="${esc(p.kind)}" loading="lazy"><span class="k">${esc(p.kind)} · ${fdate(p.ts.slice(0, 10)).slice(0, 5)}</span><button class="b sm danger" data-pdel="${p.id}">✕</button></div>`).join("") : `<div class="empty">Sin fotos todavía.</div>`}</div>`
+          : `<div class="empty">Para guardar fotos, marque en «Editar ficha» que la clienta da su permiso (protección de datos).</div>`}
+      </div>
+      <div class="box" style="margin-top:16px"><h3>Historial de visitas</h3>
+        ${d.visits.length ? `<table><tr><th>Fecha</th><th>Servicio</th><th>Profesional</th><th class="r">Precio</th><th>Estado</th></tr>${d.visits.map(v => `<tr><td>${esc(v.d.slice(8, 10) + "/" + v.d.slice(5, 7) + "/" + v.d.slice(2, 4) + " " + v.d.slice(11))}</td><td>${esc(v.service || "")}</td><td>${esc(v.staff || "")}</td><td class="r">${money(v.price)}</td><td>${STAT[v.status] || v.status}</td></tr>`).join("")}</table>` : `<div class="empty">Sin visitas todavía.</div>`}
+      </div>`;
+    $("cd-edit").onclick = () => clientForm(c);
+    $("cd-book").onclick = () => { show("agenda"); setTimeout(() => { $("f-client").value = c.name; $("f-phone").value = c.phone || ""; $("f-client").focus(); }, 300); };
+    $("fm-add").onsubmit = async e => { e.preventDefault(); const r = await act({ action: "formula_add", id: c.id, formula: $("fm-text").value, service: $("fm-svc").value }); if (r.ok) openClient(c.id); };
+    document.querySelectorAll("[data-fdel]").forEach(b => b.onclick = async e => { if (!armed(e.target)) return; const r = await act({ action: "formula_delete", id: +b.dataset.fdel }); if (r.ok) openClient(c.id); });
+    document.querySelectorAll("[data-pdel]").forEach(b => b.onclick = async e => { if (!armed(e.target)) return; const r = await act({ action: "photo_delete", id: +b.dataset.pdel }); if (r.ok) openClient(c.id); });
+    document.querySelectorAll(".ph img").forEach(img => img.onclick = () => window.open(img.src, "_blank"));
+    const pf = $("ph-file");
+    if (pf) pf.onchange = async () => {
+      for (const f of pf.files) {
+        const data = await shrink(f, 1600);
+        const r = await act({ action: "photo_add", id: c.id, kind: $("ph-kind").value, data });
+        if (!r.ok) break;
+      }
+      openClient(c.id);
+    };
+  }
+  function shrink(file, max) {
+    return new Promise((res, rej) => {
+      const img = new Image(), url = URL.createObjectURL(file);
+      img.onload = () => { const k = Math.min(1, max / Math.max(img.width, img.height)); const cv = document.createElement("canvas");
+        cv.width = Math.round(img.width * k); cv.height = Math.round(img.height * k); cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
+        URL.revokeObjectURL(url); res(cv.toDataURL("image/jpeg", .85)); };
+      img.onerror = rej; img.src = url;
+    });
+  }
+  function clientForm(c) {
+    $("cl-detail").innerHTML = `<div class="box"><h3>${c ? "Editar ficha" : "Nueva clienta"}</h3>
+      <form id="cf" autocomplete="off">
+        <label for="cf-name">Nombre</label><input id="cf-name" required value="${esc(c ? c.name : "")}">
+        <div class="row2"><div><label for="cf-phone">Teléfono</label><input id="cf-phone" inputmode="tel" value="${esc(c ? c.phone : "")}"></div>
+          <div><label for="cf-email">Email</label><input id="cf-email" type="email" value="${esc(c ? c.email : "")}"></div></div>
+        <div class="row2"><div><label for="cf-bday">Cumpleaños</label><input id="cf-bday" type="date" value="${esc(c ? c.birthday : "")}"></div>
+          <div><label for="cf-all">Alergias / sensibilidades</label><input id="cf-all" placeholder="PPD, amoniaco, cuero cabelludo sensible…" value="${esc(c ? c.allergies : "")}"></div></div>
+        <label for="cf-pref">Preferencias</label><input id="cf-pref" placeholder="Le gusta el flequillo largo, café sin azúcar…" value="${esc(c ? c.preferences : "")}">
+        <label for="cf-notes">Notas</label><textarea id="cf-notes" rows="3">${esc(c ? c.notes : "")}</textarea>
+        <label style="display:flex;gap:8px;align-items:center;margin-top:12px;color:var(--text)"><input type="checkbox" id="cf-ph" style="width:auto" ${c && c.consent_photos ? "checked" : ""}> Da su permiso para guardar fotos de su pelo</label>
+        <label style="display:flex;gap:8px;align-items:center;margin-top:6px;color:var(--text)"><input type="checkbox" id="cf-mk" style="width:auto" ${c && c.consent_marketing ? "checked" : ""}> Acepta recibir mensajes y ofertas</label>
+        <div class="btns"><button class="b pri" type="submit">Guardar</button><button class="b" type="button" id="cf-cancel">Cancelar</button>${c ? `<span class="sp" style="flex:1"></span><button class="b danger" type="button" id="cf-del">Borrar clienta</button>` : ""}</div>
+      </form></div>`;
+    $("cf-cancel").onclick = () => c ? openClient(c.id) : ($("cl-detail").innerHTML = `<div class="box"><div class="empty">Elija una clienta de la lista o pulse «+ Nueva».</div></div>`);
+    if (c) $("cf-del").onclick = async e => { if (!armed(e.target)) return; const r = await act({ action: "client_delete", id: c.id }); if (r.ok) { clSel = null; $("cl-detail").innerHTML = ""; loadClients(); loadMeta(); } };
+    $("cf").onsubmit = async e => {
+      e.preventDefault();
+      const r = await act({ action: "client_save", id: c ? c.id : "", name: $("cf-name").value, phone: $("cf-phone").value, email: $("cf-email").value,
+        birthday: $("cf-bday").value, allergies: $("cf-all").value, preferences: $("cf-pref").value, notes: $("cf-notes").value,
+        consent_photos: $("cf-ph").checked, consent_marketing: $("cf-mk").checked });
+      if (r.ok) { clSel = r.id; await loadClients(); loadMeta(); }
+    };
+    $("cf-name").focus();
+  }
+
+  // ───────── informes ─────────
+  let rpPeriod = "month";
+  document.querySelectorAll("#rp-period .chip").forEach(c => c.onclick = () => { rpPeriod = c.dataset.p; document.querySelectorAll("#rp-period .chip").forEach(x => x.classList.toggle("sel", x === c)); loadReport(); });
+  const delta = (a, b, inv) => { if (!b) return ""; const d = Math.round((a - b) / b * 100); if (!d) return `<span class="delta">=</span>`; const good = inv ? d < 0 : d > 0; return `<span class="delta ${good ? "up" : "down"}">${d > 0 ? "▲" : "▼"} ${Math.abs(d)}%</span>`; };
+  const WDS = ["L", "M", "X", "J", "V", "S", "D"];
+  async function loadReport() {
+    let d; try { d = await get(`/salon_panel?kind=report&date=${rpPeriod}`); } catch { toast("Lumi no responde", true); return; }
+    const c = d.cur, p = d.prev;
+    $("rp-kpis").innerHTML = [[money(c.revenue), "Ingresos", delta(c.revenue, p.revenue)], [c.tickets, "Tickets", delta(c.tickets, p.tickets)],
+      [money(c.avg), "Ticket medio", delta(c.avg, p.avg)], [c.clients, "Clientas atendidas", delta(c.clients, p.clients)],
+      [c.new, "Clientas nuevas", delta(c.new, p.new)], [c.noshow, "No vinieron", delta(c.noshow, p.noshow, true)]]
+      .map(([n, l, dl]) => `<div class="stat"><div class="n">${n}${dl}</div><div class="l">${l}</div></div>`).join("");
+    $("rp-chart-t").textContent = d.by_month ? "Ingresos por mes" : "Ingresos por día";
+    const mx = Math.max(1, ...d.days.map(x => x.v));
+    $("rp-chart").innerHTML = d.days.map(x => `<div class="bc"><div class="bb ${x.future ? "fut" : x.v ? "" : "zero"}" data-v="${money(x.v)}" style="height:${Math.max(1, x.v / mx * 100)}%"></div><div class="bl ${x.wd >= 5 ? "we" : ""}">${d.days.length > 16 && !d.by_month && +x.label % 2 === 0 ? "" : esc(x.label)}</div></div>`).join("");
+    const hb = (rows, val, lab, sub) => { const m = Math.max(1, ...rows.map(val)); return rows.length ? rows.map(r => `<div class="hbar"><div>${esc(lab(r))}<br><small>${sub(r)}</small></div><div class="tr"><i style="width:${val(r) / m * 100}%"></i></div><div class="v">${money(val(r))}</div></div>`).join("") : `<div class="empty">Sin datos en este periodo.</div>`; };
+    $("rp-services").innerHTML = hb(d.services, r => r.t, r => r.name, r => `${r.n} vez${r.n === 1 ? "" : "es"}`);
+    $("rp-staff").innerHTML = hb(d.staff, r => r.t, r => r.name, r => `${r.n} ticket${r.n === 1 ? "" : "s"}${r.commission ? " · comisión " + money(r.commission) : ""}${r.tip ? " · propinas " + money(r.tip) : ""}`);
+    $("rp-methods").innerHTML = hb(d.methods, r => r.t, r => r.method, r => `${r.n} ticket${r.n === 1 ? "" : "s"}`);
+    $("rp-products").innerHTML = d.products.length ? d.products.map(x => `<div class="hbar" style="grid-template-columns:1fr auto"><div>${esc(x.name)}<br><small>${x.size > 0 ? Math.round(x.used * x.size) + " " + esc(x.size_unit) : (Math.round(x.used * 100) / 100) + " " + esc(x.unit)}</small></div><div class="v">${money(x.cost)}</div></div>`).join("") : `<div class="empty">Sin consumo registrado.</div>`;
+    const h0 = d.h_from, h1 = Math.max(d.h_to, h0 + 1), mxh = Math.max(1, ...d.heat.flat());
+    let hh = `<div class="heat" style="grid-template-columns:22px repeat(${h1 - h0},1fr)"><span></span>${Array.from({ length: h1 - h0 }, (_, i) => `<span style="text-align:center">${h0 + i}</span>`).join("")}`;
+    d.heat.forEach((row, wd) => { if (wd === 6 && !row.some(Boolean)) return; hh += `<span>${WDS[wd]}</span>` + row.slice(h0, h1).map((v, i) => `<div class="hc" title="${WDS[wd]} ${h0 + i}:00 · ${v} cita${v === 1 ? "" : "s"}" style="background:rgba(201,192,143,${v ? .15 + v / mxh * .75 : .06})"></div>`).join(""); });
+    $("rp-heat").innerHTML = hh + `</div><div class="hint">Cuanto más claro, más citas a esa hora.</div>`;
+  }
+
   // ───────── ajustes: servicios, horario, equipo, formas de pago ─────────
   const DAYS = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"];
   async function updStatus() {
@@ -886,7 +1117,23 @@
   }
   document.querySelectorAll("#set-nav .chip").forEach(c => c.onclick = () => showSec(c.dataset.sec));
   showSec("salon");
-  async function loadSettings() { updStatus(); await loadMeta(); renderServices(); renderHours(); renderTeam(); renderMethods(); renderHf(); tgStatus(); }
+  async function loadSettings() { updStatus(); await loadMeta(); renderServices(); renderHours(); renderTeam(); renderMethods(); renderHf(); tgStatus(); loadClosing(); loadBackups(); }
+  async function loadClosing() {
+    let d; try { d = await get("/salon_panel?kind=closing"); } catch { return; }
+    const s = d.settings || {}; $("cz-on").checked = s.on !== false; $("cz-time").value = s.time || ""; $("cz-voice").checked = s.voice !== false; $("cz-tg").checked = s.telegram !== false;
+    $("cz-text").textContent = d.text;
+  }
+  $("cz-save").onclick = () => act({ action: "closing_save", on: $("cz-on").checked, time: $("cz-time").value, voice: $("cz-voice").checked, telegram: $("cz-tg").checked });
+  $("cz-view").onclick = async () => { await loadClosing(); $("cz-text").hidden = !$("cz-text").hidden; };
+  $("cz-send").onclick = () => act({ action: "closing_send" });
+  async function loadBackups() {
+    let d; try { d = await get("/salon_panel?kind=backups"); } catch { return; }
+    const last = d.last ? d.last.slice(8, 10) + "/" + d.last.slice(5, 7) + " " + d.last.slice(11, 16) : "nunca";
+    $("bk-info").innerHTML = `Última copia: <b style="color:var(--cream)">${esc(last)}</b>. Se hace sola cada mañana y al cerrar, y se guarda en:<br>` + d.dirs.map(x => "• " + esc(x.replace(/^\/Users\/[^/]+/, "~"))).join("<br>");
+    $("bk-list").innerHTML = d.items.length ? `<table><tr><th>Copia</th><th class="r">Tamaño</th><th></th></tr>${d.items.map(x => `<tr><td>${esc(x.when)}${x.name.includes("antes-de-restaurar") ? " <small style='color:var(--dim)'>(antes de restaurar)</small>" : x.name.includes("cierre") ? " <small style='color:var(--dim)'>(cierre)</small>" : ""}</td><td class="r">${x.size_kb} KB</td><td class="r"><button class="b sm" data-rs="${esc(x.name)}">Restaurar</button></td></tr>`).join("")}</table>` : `<div class="empty">Todavía no hay copias.</div>`;
+    $("bk-list").querySelectorAll("[data-rs]").forEach(b => b.onclick = async e => { if (!armed(e.target)) return; const r = await act({ action: "backup_restore", name: b.dataset.rs }); if (r.ok) { loadBackups(); loadMeta(); } });
+  }
+  $("bk-now").onclick = async () => { const r = await act({ action: "backup_now" }); if (r.ok) loadBackups(); };
   let tgTimer = null;
   async function tgStatus() {
     let r; try { r = await (await fetch(BASE + "/salon_action", { method: "POST", headers: { ...AUTH, "Content-Type": "application/json" }, body: JSON.stringify({ action: "tg_status" }) })).json(); } catch { return; }
@@ -932,13 +1179,36 @@
       ${list.map(s => `<tr data-id="${s.id}"><td><input class="e-name" value="${esc(s.name)}"></td><td><input class="e-cat" list="sv-cats" value="${esc(s.cat)}"></td>
         <td class="r"><input class="e-min" inputmode="numeric" value="${s.min}" style="width:64px;text-align:right"></td>
         <td class="r"><input class="e-price" inputmode="decimal" value="${s.price}" style="width:78px;text-align:right"></td>
-        <td class="r" style="white-space:nowrap"><button class="b sm" data-do="save" type="button">Guardar</button> <button class="b sm danger" data-do="del" type="button">Quitar</button></td></tr>`).join("")}</table>`
+        <td class="r" style="white-space:nowrap"><button class="b sm" data-do="prod" type="button" title="Productos que gasta este servicio">Productos${s.products.length ? " (" + s.products.length + ")" : ""}</button> <button class="b sm" data-do="save" type="button">Guardar</button> <button class="b sm danger" data-do="del" type="button">Quitar</button></td></tr>`).join("")}</table>`
       : `<div class="empty">No hay servicios con esa búsqueda.</div>`;
     $("sv-table").querySelectorAll("tr[data-id]").forEach(tr => {
       const v = c => tr.querySelector(c).value;
       tr.querySelector('[data-do="save"]').onclick = async () => { const r = await act({ action: "service_save", id: tr.dataset.id, name: v(".e-name"), category: v(".e-cat"), duration: v(".e-min"), price: v(".e-price") }); if (r.ok) loadSettings(); };
       tr.querySelector('[data-do="del"]').onclick = async e => { if (!armed(e.target)) return; const r = await act({ action: "service_delete", id: tr.dataset.id }); if (r.ok) loadSettings(); };
+      tr.querySelector('[data-do="prod"]').onclick = () => svcProducts(tr, meta.services.find(x => x.id == tr.dataset.id));
     });
+  }
+  function svcProducts(tr, svc) {
+    const nx = tr.nextElementSibling; if (nx && nx.classList.contains("svp-tr")) { nx.remove(); return; }
+    const prods = meta.products || [];
+    if (!prods.length) { toast("Primero añada productos en Stock", true); return; }
+    let items = svc.products.map(x => ({ ...x }));
+    const row = document.createElement("tr"); row.className = "svp-tr";
+    const draw = () => {
+      row.innerHTML = `<td colspan="5" style="padding:10px 12px;background:rgba(0,0,0,.18)"><div style="color:var(--cream);margin-bottom:4px">Productos que gasta cada «${esc(svc.name)}» <span class="hint" style="display:inline">(se descuentan solos del stock al cobrar la cita)</span></div>
+        ${items.map((it, i) => { const p = prods.find(x => x.id == it.product_id) || {}; const ml = p.size > 0;
+          return `<div class="svp-row" data-i="${i}"><span>${esc(p.name || "¿?")}</span><input class="sq" inputmode="decimal" value="${ml ? Math.round(it.qty * p.size * 10) / 10 : it.qty}"><span>${esc(ml ? p.size_unit : p.unit)}</span><button class="b sm danger" type="button" data-rm="${i}">Quitar</button></div>`; }).join("") || `<div class="empty">Este servicio no descuenta ningún producto.</div>`}
+        <div class="svp-row"><select class="np">${prods.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join("")}</select><input class="nq" inputmode="decimal" placeholder="cant."><span class="nu"></span><button class="b sm" type="button" data-add>Añadir</button></div>
+        <div class="btns"><button class="b pri sm" type="button" data-save>Guardar productos</button></div></td>`;
+      const np = row.querySelector(".np"), nu = row.querySelector(".nu");
+      const setU = () => { const p = prods.find(x => x.id == np.value); nu.textContent = p ? (p.size > 0 ? p.size_unit : p.unit) : ""; }; np.onchange = setU; setU();
+      row.querySelectorAll("[data-rm]").forEach(b => b.onclick = () => { items.splice(+b.dataset.rm, 1); draw(); });
+      row.querySelectorAll(".svp-row[data-i] .sq").forEach(inp => inp.onchange = () => { const i = +inp.closest(".svp-row").dataset.i, p = prods.find(x => x.id == items[i].product_id) || {}; const v = parseFloat(inp.value.replace(",", ".")) || 0; items[i].qty = p.size > 0 ? v / p.size : v; });
+      row.querySelector("[data-add]").onclick = () => { const p = prods.find(x => x.id == np.value), v = parseFloat((row.querySelector(".nq").value || "").replace(",", ".")); if (!p || !v) { toast("Pon una cantidad", true); return; }
+        items = items.filter(x => x.product_id != p.id).concat([{ product_id: p.id, qty: p.size > 0 ? v / p.size : v }]); draw(); };
+      row.querySelector("[data-save]").onclick = async () => { row.querySelectorAll(".svp-row[data-i] .sq").forEach(inp => inp.onchange()); const r = await act({ action: "service_products_save", id: svc.id, items }); if (r.ok) { await loadMeta(); renderServices(); } };
+    };
+    draw(); tr.after(row);
   }
   $("sv-q").oninput = renderServices;
   $("sv-add").onsubmit = async e => {
@@ -1037,7 +1307,7 @@
     w.document.close(); w.focus(); w.print();
   };
 
-  loadMeta().then(() => show(["agenda", "cash", "stock", "recipes", "settings"].includes(params.get("tab")) ? params.get("tab") : "agenda"));
+  loadMeta().then(() => show(["agenda", "clients", "cash", "stock", "recipes", "reports", "settings"].includes(params.get("tab")) ? params.get("tab") : "agenda"));
   setInterval(() => { if (tab === "cash" && !document.querySelector("#c-sales input, .inline")) loadCash(); }, 60000);
 })();
 </script>

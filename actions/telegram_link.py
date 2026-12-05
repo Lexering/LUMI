@@ -41,7 +41,8 @@ HELP = (
     "Soy Lumi, la asistente del salón. Escríbeme o mándame un audio como si me hablaras "
     "(«¿qué citas hay mañana?», «reserva a Ana el jueves a las 10 para mechas», «¿cuánto oxidante queda?»).\n\n"
     "📅 Agenda\n/hoy – citas de hoy\n/manana – citas de mañana\n/semana – próximas citas\n/huecos – huecos libres hoy\n\n"
-    "💷 Caja\n/caja – lo cobrado hoy\n/resumen – resumen de la semana\n\n"
+    "💷 Caja\n/caja – lo cobrado hoy\n/cierre – cierre del día\n/resumen – resumen de la semana\n/informe – informe del mes\n\n"
+    "👤 /clienta <nombre> – ficha, fórmulas y alergias\n\n"
     "📦 Stock\n/stock – cómo va el inventario\n/falta – lo que falta y la lista de pedido\n\n"
     "🎨 /imagen <texto> – crear una imagen\n📎 /archivo <nombre> – te envío un documento\n"
     "/estado – ¿está Lumi encendida? · /ayuda")
@@ -148,6 +149,9 @@ BOT_COMMANDS = [
     ("huecos", "Huecos libres hoy"),
     ("caja", "Lo cobrado hoy"),
     ("resumen", "Resumen de la semana"),
+    ("cierre", "Cierre del día"),
+    ("informe", "Informe del mes"),
+    ("clienta", "Ficha de una clienta /clienta <nombre>"),
     ("stock", "Cómo va el inventario"),
     ("falta", "Lo que falta y lista de pedido"),
     ("imagen", "Crear una imagen /imagen <texto>"),
@@ -312,8 +316,15 @@ class Link:
             send("🕐 " + salon._slots_text(d, {"name": "una cita de 30 min", "duration_min": 30}))
         elif cmd == "/caja":
             send("💷 " + salon.report("today"))
-        elif cmd in ("/resumen", "/informe"):
+        elif cmd == "/resumen":
             send("📊 " + salon.week_report())
+        elif cmd == "/informe":
+            send("📈 " + salon.report_text("month"))
+        elif cmd == "/cierre":
+            send(salon.closing_summary())
+        elif cmd in ("/clienta", "/cliente", "/ficha"):
+            c = salon.find_client(arg) if arg else None
+            send(("👤 " + salon.client_card(c)) if c else "Escribe /clienta y el nombre, por ejemplo: /clienta Ana")
         elif cmd in ("/stock", "/inventario"):
             send("📦 " + (salon.stock_text("all", arg) if arg else salon.stock_text("all")))
         elif cmd in ("/falta", "/pedido"):

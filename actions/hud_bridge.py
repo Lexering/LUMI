@@ -1102,6 +1102,17 @@ class _Handler(BaseHTTPRequestHandler):
             import mimetypes
             self._send(p.read_bytes(), 200, mimetypes.guess_type(p.name)[0] or "application/octet-stream")
             return
+        if route == "/salon_photo":
+            if q.get("t", [""])[0] != _token():
+                self._send_json({"ok": False}, 403)
+                return
+            from actions import salon
+            data = salon.photo_bytes(int(q.get("id", ["0"])[0] or 0))
+            if data is None:
+                self._send_json({"ok": False}, 404)
+            else:
+                self._send(data, 200, "image/jpeg")
+            return
         if route.startswith("/ui/"):
             body = _page(route[4:])
             if body is None:
@@ -1271,9 +1282,9 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json(files_action(json.loads(self._read_body() or b"{}")))
         elif route == "/salon_action":
             from actions import salon
-            body = json.loads(self._read_body() or b"{}")
+            body = json.loads(self._read_body(16 * 1024 * 1024) or b"{}")
             res = salon.panel_action(body)
-            print(f"[Lumi] Pantalla: {body.get('action')} -> {res.get('msg')}")
+            print(f"[Lumi] Pantalla: {body.get('action')} -> {str(res.get('msg'))[:120]}")
             self._send_json(res)
         elif route == "/chat":
             body = json.loads(self._read_body() or b"{}")

@@ -9,6 +9,7 @@ Data: memory/salon.db  (never sent in updates, never uploaded). A daily backup g
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -21,6 +22,7 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent
 DB_PATH = BASE_DIR / "memory" / "salon.db"
 BACKUP_DIR = BASE_DIR / "memory" / "backups"
+PHOTOS_DIR = BASE_DIR / "memory" / "client_photos"
 _lock = threading.RLock()
 _conn: sqlite3.Connection | None = None
 
@@ -54,6 +56,9 @@ CREATE TABLE IF NOT EXISTS sales (
   total REAL, tip REAL DEFAULT 0, method TEXT DEFAULT 'efectivo', items TEXT DEFAULT '[]', notes TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS photos (
   id INTEGER PRIMARY KEY, client_id INTEGER, path TEXT, kind TEXT, note TEXT DEFAULT '', ts TEXT);
+CREATE TABLE IF NOT EXISTS formulas (
+  id INTEGER PRIMARY KEY, client_id INTEGER, ts TEXT, formula TEXT, service TEXT DEFAULT '', staff TEXT DEFAULT '',
+  notes TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS recipes (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, category TEXT DEFAULT '', ingredients TEXT DEFAULT '',
   steps TEXT DEFAULT '', notes TEXT DEFAULT '', created TEXT, updated TEXT);
@@ -166,20 +171,107 @@ def now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
-def backup():
-    """One copy per day, keeps 30."""
+def backup_dirs() -> list[Path]:
+    """Where copies go: inside Lumi, in Documents (outside the app) and in iCloud Drive if the Mac has it."""
+    out = [BACKUP_DIR]
+    home = Path.home()
+    docs = home / "Documents"
+    if docs.exists():
+        out.append(docs / "Lumi - Copias de seguridad")
+    icloud = home / "Library" / "Mobile Documents" / "com~apple~CloudDocs"
+    if icloud.exists():
+        out.append(icloud / "Lumi - Copias de seguridad")
+    od = Path(os.environ.get("OneDrive", "")) if os.environ.get("OneDrive") else None
+    if od and od.exists():
+        out.append(od / "Lumi - Copias de seguridad")
+    return out
+
+
+def backup(force: bool = False, tag: str = "") -> dict:
+    """A zip with the whole salon (agenda, clients, cash, stock, recipes, formulas) + client photos.
+    One per day (or on demand), copied to every backup folder; keeps the last 30."""
+    import zipfile
+    stamp = datetime.now().strftime("%Y-%m-%d_%H%M") if force else date.today().isoformat()
+    name = f"lumi_{stamp}{('_' + tag) if tag else ''}.zip"
+    made, errors = [], []
     try:
         BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-        dst = BACKUP_DIR / f"salon_{date.today().isoformat()}.db"
-        if not dst.exists():
+        main = BACKUP_DIR / name
+        if force or not main.exists():
+            snap = BACKUP_DIR / "_snapshot.db"
+            snap.unlink(missing_ok=True)
             with _lock:
-                b = sqlite3.connect(str(dst))
+                b = sqlite3.connect(str(snap))
                 db().backup(b)
                 b.close()
-        for old in sorted(BACKUP_DIR.glob("salon_*.db"))[:-30]:
-            old.unlink(missing_ok=True)
+            tmp = main.with_suffix(".tmp")
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+                z.write(snap, "salon.db")
+                if PHOTOS_DIR.exists():
+                    for f in PHOTOS_DIR.rglob("*"):
+                        if f.is_file():
+                            z.write(f, "client_photos/" + f.relative_to(PHOTOS_DIR).as_posix())
+            tmp.replace(main)
+            snap.unlink(missing_ok=True)
+        made.append(str(main))
+        for d in backup_dirs()[1:]:
+            try:
+                d.mkdir(parents=True, exist_ok=True)
+                dst = d / name
+                if force or not dst.exists():
+                    shutil.copy2(main, dst)
+                made.append(str(dst))
+            except Exception as e:
+                errors.append(f"{d}: {e}")
+        for d in backup_dirs():
+            try:
+                for old in sorted(d.glob("lumi_*.zip"))[:-30]:
+                    old.unlink(missing_ok=True)
+                for old in sorted(d.glob("salon_*.db"))[:-5]:      # old style copies
+                    old.unlink(missing_ok=True)
+            except Exception:
+                pass
+        set_setting("last_backup", now_iso())
     except Exception as e:
-        print(f"[Lumi] Salon backup failed: {e}")
+        errors.append(str(e))
+        print(f"[Lumi] Copia de seguridad fallida: {e}")
+    return {"ok": not errors or bool(made), "files": made, "errors": errors, "name": name}
+
+
+def backups_list() -> list[dict]:
+    out = []
+    for f in sorted(BACKUP_DIR.glob("lumi_*.zip"), reverse=True)[:15]:
+        st = f.stat()
+        out.append({"name": f.name, "size_kb": round(st.st_size / 1024), "when": datetime.fromtimestamp(st.st_mtime).strftime("%d/%m/%Y %H:%M")})
+    return out
+
+
+def restore_backup(name: str) -> dict:
+    """Puts a copy back. Saves the current state first, so a restore can always be undone."""
+    import zipfile
+    global _conn
+    src = BACKUP_DIR / Path(name).name
+    if not src.exists() or not src.name.startswith("lumi_"):
+        return {"ok": False, "msg": "No encuentro esa copia."}
+    backup(force=True, tag="antes-de-restaurar")
+    with zipfile.ZipFile(src) as z:
+        data = z.read("salon.db")
+        with _lock:
+            try:
+                if _conn is not None:
+                    _conn.close()
+            finally:
+                _conn = None
+            for ext in ("-wal", "-shm"):
+                Path(str(DB_PATH) + ext).unlink(missing_ok=True)
+            DB_PATH.write_bytes(data)
+        for n in z.namelist():
+            if n.startswith("client_photos/") and not n.endswith("/"):
+                dst = PHOTOS_DIR / n[len("client_photos/"):]
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(z.read(n))
+    db()
+    return {"ok": True, "msg": f"Copia restaurada ({src.name}). Lo de antes está guardado como copia «antes de restaurar»."}
 
 
 # ───────────────────────── fuzzy finding ─────────────────────────
@@ -323,6 +415,78 @@ def client_card(c: dict) -> str:
     if c["notes"]:
         parts.append(f"Notas: {c['notes'][-300:]}")
     return "\n".join(parts)
+
+
+def client_detail(cid: int) -> dict:
+    c = q1("SELECT * FROM clients WHERE id=?", (int(cid),))
+    if not c:
+        return {"ok": False, "msg": "No encuentro esa clienta."}
+    visits = q("""SELECT a.id, a.start, a.status, a.price, a.notes, s.name service, st.name staff FROM appointments a
+                  LEFT JOIN services s ON s.id=a.service_id LEFT JOIN staff st ON st.id=a.staff_id
+                  WHERE a.client_id=? ORDER BY a.start DESC LIMIT 60""", (c["id"],))
+    spent = q1("SELECT COALESCE(SUM(total),0) t, COUNT(*) n FROM sales WHERE client_id=?", (c["id"],))
+    forms = q("SELECT * FROM formulas WHERE client_id=? ORDER BY ts DESC", (c["id"],))
+    photos = q("SELECT id, kind, note, ts FROM photos WHERE client_id=? ORDER BY ts DESC", (c["id"],))
+    now = now_iso()
+    done = [v for v in visits if v["status"] == "done"]
+    nxt = next((v for v in reversed(visits) if v["start"] >= now and v["status"] in ("booked", "confirmed")), None)
+    gaps = []
+    ds = sorted(datetime.fromisoformat(v["start"]).date() for v in done)
+    for a_, b_ in zip(ds, ds[1:]):
+        gaps.append((b_ - a_).days)
+    return {"ok": True, "client": c, "visits": [{**v, "d": v["start"][:16].replace("T", " ")} for v in visits],
+            "formulas": forms, "photos": photos, "spent": round(spent["t"], 2), "tickets": spent["n"],
+            "n_done": len(done), "noshows": sum(v["status"] == "noshow" for v in visits),
+            "every_days": round(sum(gaps) / len(gaps)) if gaps else None,
+            "next": nxt and {"d": nxt["start"][:16].replace("T", " "), "service": nxt["service"]}}
+
+
+def clients_list() -> list[dict]:
+    rows = q("""SELECT c.id, c.name, c.phone, c.birthday, c.allergies, c.last_visit, c.color_formula,
+                       (SELECT COUNT(*) FROM appointments a WHERE a.client_id=c.id AND a.status='done') visits,
+                       (SELECT COALESCE(SUM(total),0) FROM sales sa WHERE sa.client_id=c.id) spent,
+                       (SELECT MIN(start) FROM appointments a WHERE a.client_id=c.id AND a.status IN ('booked','confirmed') AND a.start>=?) nxt
+                FROM clients c ORDER BY c.name COLLATE NOCASE""", (now_iso(),))
+    m = date.today().strftime("%m")
+    return [{**r, "bday_month": (r["birthday"] or "")[5:7] == m, "allergy": bool((r["allergies"] or "").strip()),
+             "spent": round(r["spent"] or 0, 2)} for r in rows]
+
+
+def add_formula(client_q: str, formula: str, service: str = "", staff: str = "", notes: str = "", cid=None) -> str:
+    c = q1("SELECT * FROM clients WHERE id=?", (int(cid),)) if cid else find_client(client_q)
+    if not c:
+        return f"No tengo a «{client_q}» como clienta."
+    if not (formula or "").strip():
+        return "¿Qué fórmula apunto?"
+    run("INSERT INTO formulas(client_id, ts, formula, service, staff, notes) VALUES(?,?,?,?,?,?)",
+        (c["id"], now_iso(), formula.strip(), service.strip(), staff.strip(), notes.strip()))
+    run("UPDATE clients SET color_formula=? WHERE id=?", (formula.strip(), c["id"]))
+    return f"Fórmula guardada en la ficha de {c['name']}."
+
+
+def save_client_photo(cid: int, data: bytes, kind: str = "antes", note: str = "") -> dict:
+    c = q1("SELECT * FROM clients WHERE id=?", (int(cid),))
+    if not c:
+        return {"ok": False, "msg": "No encuentro esa clienta."}
+    if not c["consent_photos"]:
+        return {"ok": False, "msg": "Primero marque que la clienta da su permiso para guardar fotos."}
+    d = PHOTOS_DIR / str(c["id"])
+    d.mkdir(parents=True, exist_ok=True)
+    f = d / f"{datetime.now():%Y%m%d_%H%M%S}_{re.sub(r'[^a-z]', '', kind.lower())[:10] or 'foto'}.jpg"
+    f.write_bytes(data)
+    run("INSERT INTO photos(client_id, path, kind, note, ts) VALUES(?,?,?,?,?)",
+        (c["id"], str(f.relative_to(PHOTOS_DIR)), kind, note, now_iso()))
+    return {"ok": True, "msg": "Foto guardada en la ficha."}
+
+
+def photo_bytes(pid: int) -> bytes | None:
+    r = q1("SELECT path FROM photos WHERE id=?", (int(pid),))
+    if not r:
+        return None
+    f = (PHOTOS_DIR / r["path"]).resolve()
+    if PHOTOS_DIR.resolve() not in f.parents or not f.exists():
+        return None
+    return f.read_bytes()
 
 
 # ───────────────────────── staff & services ─────────────────────────
@@ -678,7 +842,7 @@ def stock_overview() -> list[dict]:
         days = (st / per_day) if per_day > 0 and st > 0 else None
         status = "out" if st <= 0 else ("low" if st <= mn else "ok")
         full = max(mn * 2, st, 1.0)
-        out.append({**r, "status": status, "used30": round(u30, 2), "days_left": round(days) if days is not None else None,
+        out.append({**r, "status": status, "used30": round(u30, 4), "days_left": round(days) if days is not None else None,
                     "pct": round(min(1.0, st / full), 3), "need": max(mn * 2 - st, 1) if status != "ok" else 0,
                     "last_in": (last_in.get(r["id"]) or "")[:10]})
     return out
@@ -818,6 +982,164 @@ def report(period: str = "today") -> str:
     return "\n".join(lines)
 
 
+def _period(period: str, ref: date | None = None) -> tuple[date, date, str]:
+    t = ref or date.today()
+    if period == "last_month":
+        e = t.replace(day=1)
+        a = (e - timedelta(days=1)).replace(day=1)
+        return a, e, "el mes pasado"
+    if period == "week":
+        a = t - timedelta(days=t.weekday())
+        return a, a + timedelta(days=7), "esta semana"
+    if period == "3m":
+        a = (t.replace(day=1) - timedelta(days=62)).replace(day=1)
+        return a, (t.replace(day=28) + timedelta(days=4)).replace(day=1), "los últimos 3 meses"
+    if period == "year":
+        return t.replace(month=1, day=1), t.replace(year=t.year + 1, month=1, day=1), f"{t.year}"
+    a = t.replace(day=1)
+    return a, (a.replace(day=28) + timedelta(days=4)).replace(day=1), "este mes"
+
+
+def report_data(period: str = "month") -> dict:
+    """Business report: totals vs the previous period, by day, service, professional, hour and weekday."""
+    a, e, label = _period(period)
+    span = e - a
+    pa, pe = a - span, a
+    if period in ("month", "last_month"):
+        pe = a
+        pa = (a - timedelta(days=1)).replace(day=1)
+    elif period == "year":
+        pa, pe = a.replace(year=a.year - 1), a
+    today_end = min(e, date.today() + timedelta(days=1))
+
+    def totals(x, y):
+        s_, e_ = x.isoformat(), y.isoformat()
+        t = q1("SELECT COALESCE(SUM(total),0) t, COALESCE(SUM(tip),0) tip, COUNT(*) n FROM sales WHERE ts>=? AND ts<?", (s_, e_))
+        ap = q1("""SELECT SUM(status='done') done, SUM(status='noshow') noshow, COUNT(DISTINCT CASE WHEN status='done' THEN client_id END) cl
+                   FROM appointments WHERE start>=? AND start<?""", (s_, e_))
+        new = q1("SELECT COUNT(*) n FROM clients WHERE created>=? AND created<?", (s_, e_))["n"]
+        return {"revenue": round(t["t"], 2), "tips": round(t["tip"], 2), "tickets": t["n"],
+                "avg": round(t["t"] / t["n"], 2) if t["n"] else 0, "done": ap["done"] or 0, "noshow": ap["noshow"] or 0,
+                "clients": ap["cl"] or 0, "new": new}
+    cur, prev = totals(a, e), totals(pa, pe)
+    s_, e_ = a.isoformat(), e.isoformat()
+    by_day = {r["d"]: round(r["t"], 2) for r in q("SELECT substr(ts,1,10) d, SUM(total) t FROM sales WHERE ts>=? AND ts<? GROUP BY d", (s_, e_))}
+    days, d = [], a
+    group_month = (e - a).days > 62
+    if group_month:
+        by_m = {}
+        for k, v in by_day.items():
+            by_m[k[:7]] = by_m.get(k[:7], 0) + v
+        d = a
+        while d < e:
+            days.append({"label": MESES_CORTOS[d.month - 1], "v": round(by_m.get(d.strftime("%Y-%m"), 0), 2)})
+            d = (d.replace(day=28) + timedelta(days=4)).replace(day=1)
+    else:
+        while d < e:
+            days.append({"label": f"{d.day}", "v": by_day.get(d.isoformat(), 0), "wd": d.weekday(), "future": d >= today_end})
+            d += timedelta(days=1)
+    services = q("""SELECT COALESCE(s.name,'Otros') name, COUNT(*) n, COALESCE(SUM(ap.price),0) t FROM appointments ap
+                    LEFT JOIN services s ON s.id=ap.service_id WHERE ap.status='done' AND ap.start>=? AND ap.start<?
+                    GROUP BY s.id ORDER BY t DESC LIMIT 10""", (s_, e_))
+    staff = q("""SELECT COALESCE(st.name,'Sin asignar') name, COALESCE(st.commission_pct,0) pct, COUNT(sa.id) n, COALESCE(SUM(sa.total),0) t,
+                        COALESCE(SUM(sa.tip),0) tip FROM sales sa LEFT JOIN staff st ON st.id=sa.staff_id
+                 WHERE sa.ts>=? AND sa.ts<? GROUP BY sa.staff_id ORDER BY t DESC""", (s_, e_))
+    methods = q("SELECT method, COUNT(*) n, SUM(total) t FROM sales WHERE ts>=? AND ts<? GROUP BY method ORDER BY t DESC", (s_, e_))
+    heat = [[0] * 24 for _ in range(7)]
+    for r in q("SELECT start FROM appointments WHERE status IN ('done','booked','confirmed') AND start>=? AND start<?", (s_, e_)):
+        dt = datetime.fromisoformat(r["start"])
+        heat[dt.weekday()][dt.hour] += 1
+    hours = get_setting("hours", DEFAULT_HOURS)
+    opens = [int(v[0][:2]) for v in hours.values() if v] or [8]
+    closes = [int(v[1][:2]) + (1 if v[1][3:5] != "00" else 0) for v in hours.values() if v] or [18]
+    products = q("""SELECT p.name, p.brand, p.unit, p.size, p.size_unit, -SUM(m.qty) used, -SUM(m.qty)*p.cost cost FROM stock_moves m
+                    JOIN products p ON p.id=m.product_id WHERE m.qty<0 AND m.reason IN ('uso','servicio','venta') AND m.ts>=? AND m.ts<?
+                    GROUP BY p.id ORDER BY cost DESC LIMIT 8""", (s_, e_))
+    return {"ok": True, "period": period, "label": label, "from": a.isoformat(), "to": (e - timedelta(days=1)).isoformat(),
+            "cur": cur, "prev": prev, "days": days, "by_month": group_month, "services": services,
+            "staff": [{**x, "commission": round(x["t"] * x["pct"] / 100, 2)} for x in staff], "methods": methods,
+            "heat": heat, "h_from": min(opens), "h_to": max(closes),
+            "products": [{**x, "name": f"{x['brand'] or ''} {x['name']}".strip()} for x in products]}
+
+
+MESES_CORTOS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]
+
+
+def report_text(period: str = "month") -> str:
+    r = report_data(period)
+    c, p = r["cur"], r["prev"]
+
+    def cmp(x, y):
+        if not y:
+            return ""
+        d = (x - y) / y * 100
+        return f" ({'+' if d >= 0 else ''}{d:.0f}% que el periodo anterior)"
+    lines = [f"Informe de {r['label']}: £{c['revenue']:.2f}{cmp(c['revenue'], p['revenue'])} en {c['tickets']} tickets "
+             f"(ticket medio £{c['avg']:.2f}). {c['clients']} clientas atendidas, {c['new']} nuevas, {c['noshow']} no presentadas."]
+    if r["services"]:
+        lines.append("Lo que más factura: " + ", ".join(f"{x['name']} (£{x['t']:.0f}, {x['n']})" for x in r["services"][:4]) + ".")
+    if r["staff"]:
+        lines.append("Por profesional: " + ", ".join(f"{x['name']} £{x['t']:.0f}" + (f" (comisión £{x['commission']:.0f})" if x["commission"] else "") for x in r["staff"]) + ".")
+    best = max(((d, h, r["heat"][d][h]) for d in range(7) for h in range(24)), key=lambda x: x[2])
+    if best[2]:
+        lines.append(f"La franja con más citas: {DIAS[best[0]]} a las {best[1]}:00.")
+    return "\n".join(lines)
+
+
+# ───────────────────────── closing summary (8) ─────────────────────────
+def closing_summary(day: date | None = None) -> str:
+    d = day or date.today()
+    s_, e_ = d.isoformat(), (d + timedelta(days=1)).isoformat()
+    tot = q1("SELECT COALESCE(SUM(total),0) t, COALESCE(SUM(tip),0) tip, COUNT(*) n FROM sales WHERE ts>=? AND ts<?", (s_, e_))
+    by_m = q("SELECT method, SUM(total) t FROM sales WHERE ts>=? AND ts<? GROUP BY method", (s_, e_))
+    apps = appointments_on(d)
+    done = [x for x in apps if x["status"] == "done"]
+    noshow = [x for x in apps if x["status"] == "noshow"]
+    unpaid = [x for x in apps if x["status"] in ("booked", "confirmed")]
+    low = [r for r in stock_overview() if r["status"] != "ok"]
+    nxt = d + timedelta(days=1)
+    while not _hours_for(nxt) and nxt < d + timedelta(days=8):
+        nxt += timedelta(days=1)
+    tomorrow = appointments_on(nxt)
+    md = nxt.strftime("%m-%d")
+    bdays = [c["name"] for c in q("SELECT name, birthday FROM clients WHERE birthday!=''") if (c["birthday"] or "")[5:10] == md]
+    L = [f"🧾 Cierre del {fday(d)}",
+         f"💷 Cobrado: £{tot['t']:.2f} en {tot['n']} ticket(s)" + (f" + £{tot['tip']:.2f} de propinas" if tot["tip"] else "")
+         + (" (" + ", ".join(f"{m['method']} £{m['t']:.2f}" for m in by_m) + ")" if by_m else "")]
+    L.append(f"✂️ Atendidas: {len(done)}" + (f" · No vinieron: {', '.join((x['client'] or '¿?') for x in noshow)}" if noshow else ""))
+    if unpaid:
+        L.append("⚠️ Sin cobrar: " + ", ".join(f"{x['start'][11:16]} {x['client'] or '¿?'}" for x in unpaid))
+    if low:
+        L.append(f"📦 Falta pedir ({len(low)}): " + ", ".join(_pname(r) for r in low[:8]) + ("…" if len(low) > 8 else ""))
+    if tomorrow:
+        L.append(f"📅 {fday(nxt).capitalize()}: {len(tomorrow)} cita(s)\n" + "\n".join(
+            f"   {x['start'][11:16]} {x['client'] or '¿?'} — {x['service'] or ''}" + (f" ({x['staff']})" if x.get("staff") else "") for x in tomorrow))
+    else:
+        L.append(f"📅 {fday(nxt).capitalize()}: sin citas todavía.")
+    if bdays:
+        L.append("🎂 Cumplen años: " + ", ".join(bdays))
+    return "\n".join(L)
+
+
+def closing_spoken(day: date | None = None) -> str:
+    d = day or date.today()
+    tot = q1("SELECT COALESCE(SUM(total),0) t, COUNT(*) n FROM sales WHERE substr(ts,1,10)=?", (d.isoformat(),))
+    apps = appointments_on(d)
+    unpaid = sum(x["status"] in ("booked", "confirmed") for x in apps)
+    low = sum(r["status"] != "ok" for r in stock_overview())
+    nxt = d + timedelta(days=1)
+    while not _hours_for(nxt) and nxt < d + timedelta(days=8):
+        nxt += timedelta(days=1)
+    n = len(appointments_on(nxt))
+    t = f"Cierre del día: hoy se han cobrado {tot['t']:.2f} libras en {tot['n']} tickets."
+    if unpaid:
+        t += f" Quedan {unpaid} citas sin cobrar."
+    if low:
+        t += f" Hay {low} productos que pedir."
+    t += f" El {DIAS[nxt.weekday()]} hay {n} citas."
+    return t
+
+
 # ───────────────────────── summaries for the desktop ─────────────────────────
 def today_summary() -> dict:
     today = date.today()
@@ -955,6 +1277,16 @@ def panel_data(kind: str, day_s: str = "") -> dict:
         return {"ok": True, "kind": kind, "items": recipes_all(), "cats": RECIPE_CATS}
     if kind == "month":
         return month_data(day_s or "")
+    if kind == "clients":
+        return {"ok": True, "items": clients_list()}
+    if kind == "client":
+        return client_detail(int(day_s or 0))
+    if kind == "report":
+        return report_data(day_s or "month")
+    if kind == "closing":
+        return {"ok": True, "text": closing_summary(), "settings": get_setting("closing", {"on": True, "time": "", "voice": True, "telegram": True})}
+    if kind == "backups":
+        return {"ok": True, "items": backups_list(), "dirs": [str(d) for d in backup_dirs()], "last": get_setting("last_backup", "")}
     if kind == "stock":
         rows = stock_overview()
         items = [{"id": r["id"], "pname": r["name"], "brand": r["brand"] or "", "cost": r["cost"], "price": r["price"],
@@ -1109,8 +1441,12 @@ def hf_status() -> dict:
 
 def panel_meta() -> dict:
     return {"ok": True, "hf": hf_status(),
-            "services": [{"id": s["id"], "name": s["name"], "cat": s["category"] or "", "min": s["duration_min"], "price": s["price"]}
+            "services": [{"id": s["id"], "name": s["name"], "cat": s["category"] or "", "min": s["duration_min"], "price": s["price"],
+                          "products": json.loads(s["products"] or "[]")}
                          for s in q("SELECT * FROM services WHERE active=1 ORDER BY category, name")],
+            "products": [{"id": p["id"], "name": f"{p['brand'] or ''} {p['name']}".strip(), "unit": p["unit"] or "ud",
+                          "size": float(p["size"] or 0), "size_unit": p["size_unit"] or "ml"}
+                         for p in q("SELECT * FROM products WHERE active=1 ORDER BY brand, name")],
             "staff": [{"id": s["id"], "name": s["name"]} for s in q("SELECT id, name FROM staff WHERE active=1 ORDER BY name")],
             "clients": [{"id": c["id"], "name": c["name"], "phone": c["phone"] or ""}
                         for c in q("SELECT id, name, phone FROM clients ORDER BY name LIMIT 2000")],
@@ -1144,7 +1480,7 @@ def day_data(day_s: str) -> dict:
             "appointments": [{"id": a["id"], "t": a["start"][11:16], "end": a["end"][11:16], "status": a["status"],
                               "client": a["client"] or "", "phone": a["client_phone"] or "", "service": a["service"] or "",
                               "staff": a["staff"] or "", "price": a["price"], "allergies": a["allergies"] or "",
-                              "notes": a["notes"] or ""} for a in apps]}
+                              "notes": a["notes"] or "", "client_id": a.get("client_id")} for a in apps]}
 
 
 def _f(v, default=0.0) -> float:
@@ -1173,6 +1509,78 @@ def panel_action(b: dict) -> dict:
             return {"ok": msg.startswith("Cita #"), "msg": msg}
         if a == "cancel":
             return {"ok": True, "msg": cancel(appt_id=int(b["id"]), noshow=bool(b.get("noshow")))}
+        if a == "client_save":
+            name = (b.get("name") or "").strip()
+            if not name:
+                return {"ok": False, "msg": "Pon el nombre de la clienta."}
+            fields = {k: (b.get(k) or "").strip() for k in ("phone", "email", "birthday", "allergies", "preferences", "notes")}
+            if b.get("id"):
+                cid = int(b["id"])
+                run("""UPDATE clients SET name=?, phone=?, email=?, birthday=?, allergies=?, preferences=?, notes=?,
+                       consent_photos=?, consent_marketing=? WHERE id=?""",
+                    (name, fields["phone"], fields["email"], fields["birthday"], fields["allergies"], fields["preferences"],
+                     fields["notes"], 1 if b.get("consent_photos") else 0, 1 if b.get("consent_marketing") else 0, cid))
+                return {"ok": True, "msg": f"Ficha de {name} guardada.", "id": cid}
+            cid = run("""INSERT INTO clients(name, phone, email, birthday, allergies, preferences, notes, consent_photos,
+                         consent_marketing, created) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                      (name, fields["phone"], fields["email"], fields["birthday"], fields["allergies"], fields["preferences"],
+                       fields["notes"], 1 if b.get("consent_photos") else 0, 1 if b.get("consent_marketing") else 0, now_iso()))
+            return {"ok": True, "msg": f"{name} añadida a las clientas.", "id": cid}
+        if a == "client_delete":
+            cid = int(b["id"])
+            if q1("SELECT 1 FROM appointments WHERE client_id=? AND status IN ('booked','confirmed') AND start>=?", (cid, now_iso())):
+                return {"ok": False, "msg": "Tiene citas pendientes: anúlelas primero."}
+            for ph in q("SELECT path FROM photos WHERE client_id=?", (cid,)):
+                (PHOTOS_DIR / ph["path"]).unlink(missing_ok=True)
+            run("DELETE FROM photos WHERE client_id=?", (cid,))
+            run("DELETE FROM formulas WHERE client_id=?", (cid,))
+            run("UPDATE appointments SET client_id=NULL WHERE client_id=?", (cid,))
+            run("UPDATE sales SET client_id=NULL WHERE client_id=?", (cid,))
+            run("DELETE FROM clients WHERE id=?", (cid,))
+            return {"ok": True, "msg": "Clienta borrada con sus fotos y fórmulas."}
+        if a == "formula_add":
+            msg = add_formula("", b.get("formula") or "", b.get("service") or "", b.get("staff") or "", b.get("notes") or "", cid=b.get("id"))
+            return {"ok": msg.startswith("Fórmula"), "msg": msg}
+        if a == "formula_delete":
+            run("DELETE FROM formulas WHERE id=?", (int(b["id"]),))
+            return {"ok": True, "msg": "Fórmula borrada."}
+        if a == "photo_add":
+            import base64
+            raw = (b.get("data") or "").split(",", 1)[-1]
+            try:
+                data = base64.b64decode(raw)
+            except Exception:
+                return {"ok": False, "msg": "La foto no se pudo leer."}
+            return save_client_photo(int(b["id"]), data, b.get("kind") or "antes", (b.get("note") or "").strip())
+        if a == "photo_delete":
+            r = q1("SELECT path FROM photos WHERE id=?", (int(b["id"]),))
+            if r:
+                (PHOTOS_DIR / r["path"]).unlink(missing_ok=True)
+            run("DELETE FROM photos WHERE id=?", (int(b["id"]),))
+            return {"ok": True, "msg": "Foto borrada."}
+        if a == "service_products_save":
+            items = []
+            for it in b.get("items") or []:
+                try:
+                    pid, qty = int(it["product_id"]), float(it["qty"])
+                except Exception:
+                    continue
+                if qty > 0 and q1("SELECT 1 FROM products WHERE id=?", (pid,)):
+                    items.append({"product_id": pid, "qty": round(qty, 4)})
+            run("UPDATE services SET products=? WHERE id=?", (json.dumps(items), int(b["id"])))
+            return {"ok": True, "msg": "Productos del servicio guardados: se descontarán solos al cobrar." if items else "El servicio ya no descuenta productos."}
+        if a == "closing_save":
+            set_setting("closing", {"on": bool(b.get("on")), "time": (b.get("time") or "").strip()[:5],
+                                    "voice": bool(b.get("voice")), "telegram": bool(b.get("telegram"))})
+            return {"ok": True, "msg": "Cierre del día guardado."}
+        if a == "closing_send":
+            send_closing(voice=False, telegram=True)
+            return {"ok": True, "msg": "Cierre enviado por Telegram." }
+        if a == "backup_now":
+            r = backup(force=True)
+            return {"ok": r["ok"], "msg": f"Copia hecha en {len(r['files'])} sitio(s)." if r["ok"] else "No se pudo hacer la copia: " + "; ".join(r["errors"])}
+        if a == "backup_restore":
+            return restore_backup(b.get("name") or "")
         if a == "appt_edit":
             ok, msg = edit_appointment(int(b["id"]), client=b.get("client") or "", phone=b.get("phone") or "",
                                        service=b.get("service") or "", day_s=b.get("date") or "", time_s=b.get("time") or "",
@@ -1416,14 +1824,22 @@ def _auto_loop():
                     msg += f" Hay {len(s['low_stock'])} producto(s) con stock bajo."
                 alert(msg, key="salon-morning-" + key, cooldown_s=20 * 3600)
             hours = _hours_for(now.date())
-            if hours and now >= hours[1] - timedelta(minutes=10) and done.get("evening") != key:
+            cs = get_setting("closing", {"on": True, "time": "", "voice": True, "telegram": True})
+            when = None
+            if hours:
+                when = hours[1] - timedelta(minutes=10)
+                if cs.get("time"):
+                    try:
+                        hh, mm = (int(x) for x in cs["time"].split(":")[:2])
+                        when = datetime.combine(now.date(), datetime.min.time()).replace(hour=hh, minute=mm)
+                    except Exception:
+                        pass
+            if when and now >= when and done.get("evening") != key and get_setting("closing_sent", "") != key:
                 done["evening"] = key
-                nxt = now.date() + timedelta(days=1)
-                while not _hours_for(nxt) and nxt < now.date() + timedelta(days=8):
-                    nxt += timedelta(days=1)
-                n = len(appointments_on(nxt))
-                alert("Resumen del día. " + report("today") + f" El {fday(nxt)} hay {n} cita(s).",
-                      key="salon-evening-" + key, cooldown_s=20 * 3600)
+                set_setting("closing_sent", key)
+                if cs.get("on", True):
+                    send_closing(voice=cs.get("voice", True), telegram=cs.get("telegram", True))
+                backup(force=True, tag="cierre")
                 if _last_open_day_of_week(now.date()):
                     alert(week_report(now.date()), key="salon-week-" + key, cooldown_s=5 * 86400)
             if now.weekday() == 0 and now.hour >= 10 and done.get("weekly") != key:
@@ -1436,6 +1852,29 @@ def _auto_loop():
         except Exception as e:
             print(f"[Lumi] Salon automations: {e}")
         time.sleep(300)
+
+
+def send_closing(voice: bool = True, telegram: bool = True) -> str:
+    txt = closing_summary()
+    try:
+        from actions import notify
+        notify._log("AVISO: " + txt.replace("\n", " · "))
+    except Exception:
+        pass
+    if telegram:
+        try:
+            from actions import telegram_link
+            if telegram_link.configured():
+                telegram_link.send(txt)
+        except Exception as e:
+            print(f"[Lumi] Cierre por Telegram: {e}")
+    if voice:
+        try:
+            from actions import notify
+            notify.say(closing_spoken())
+        except Exception:
+            pass
+    return txt
 
 
 def start():
@@ -1479,6 +1918,25 @@ def _salon_tool(parameters: dict, player=None, speak=None) -> str:
             return msg
         if act in ("week_report", "weekly", "semana"):
             return week_report()
+        if act in ("report", "informe", "business_report"):
+            return report_text(a.get("period") or "month")
+        if act in ("closing", "cierre", "close_day"):
+            return closing_summary()
+        if act in ("add_formula", "formula"):
+            return add_formula(a.get("client", ""), a.get("formula", "") or a.get("notes", ""), a.get("service", ""), a.get("staff", ""))
+        if act == "backup":
+            r = backup(force=True)
+            return f"Copia de seguridad hecha ({len(r['files'])} sitio(s))." if r["ok"] else "No pude hacer la copia."
+        if act == "service_products":
+            svc = find_service(a.get("service", ""))
+            p = find_product(a.get("product", ""))
+            if not svc or not p:
+                return "Dime el servicio y el producto."
+            qty = float(a.get("qty") or 0)
+            if (a.get("unit") or "").lower() in ("ml", "g", "gr") and float(p.get("size") or 0) > 0:
+                qty = qty / float(p["size"])
+            link_product_to_service(svc, p, qty)
+            return f"Cada {svc['name']} descontará {a.get('qty')} {a.get('unit') or p['unit']} de {_pname(p)}."
         if act in ("today", "agenda"):
             return agenda_text(parse_day(a.get("date")), a.get("staff", ""))
         if act == "book":
@@ -1604,6 +2062,9 @@ TOOL_DECLARATION = {
         "action: today | book | free_slots | move | edit (change an existing appointment: find it by client/when/id and "
         "send only what changes: new_when, service, staff, new_client, notes, price) | cancel | noshow | client | add_client | update_client | add_staff | "
         "set_service | services | add_product | stock_in | stock_use | inventory (summary, or one product) | "
+        "report (business report; period: month|last_month|week|3m|year) | closing (end-of-day summary) | "
+        "add_formula (client + formula: colour formula used today) | backup | service_products (service + product + qty + "
+        "unit: what each service uses, deducted automatically when charged) | "
         "stock_have (what we have) | stock_missing / low_stock (what's missing + order list) | stock_out (sold out) | "
         "stock_left (how much is left of 'product' and how long it lasts) | stock_moves | stock_receive (order arrived: "
         "refill everything missing) | show_stock | link_product | charge | "
@@ -1620,6 +2081,8 @@ TOOL_DECLARATION = {
             "when": {"type": "STRING", "description": "Exact date and time YYYY-MM-DD HH:MM"},
             "new_when": {"type": "STRING", "description": "For edit/move: the new date and time YYYY-MM-DD HH:MM"},
             "new_client": {"type": "STRING", "description": "For edit: the new client name if it changes"},
+            "formula": {"type": "STRING", "description": "Colour formula, e.g. 'Majirel 7.1 30 g + 20 vol 45 ml, 35 min'"},
+            "period": {"type": "STRING", "description": "Report period: month, last_month, week, 3m, year"},
             "date": {"type": "STRING", "description": "Day YYYY-MM-DD (or hoy / mañana) for agenda and free slots"},
             "id": {"type": "INTEGER", "description": "Appointment id if known"},
             "notes": {"type": "STRING", "description": "Notes for the appointment or client"},
