@@ -497,6 +497,26 @@
             <button class="b pri" type="submit">Añadir</button>
           </form>
         </div>
+        <div class="box" data-sec="conex" style="grid-column:1/-1">
+          <h3>Reservas online (página web gratis)</h3>
+          <div id="wb-info" style="margin:0 0 10px"></div>
+          <form id="wb-form" autocomplete="off">
+            <div class="row3" style="display:grid;grid-template-columns:1.2fr 1.6fr 1fr .7fr;gap:10px">
+              <div><label for="wb-name">Nombre del salón</label><input id="wb-name" placeholder="Salón Mirta"></div>
+              <div><label for="wb-addr">Dirección</label><input id="wb-addr" placeholder="12 High St, Aberdeen"></div>
+              <div><label for="wb-phone">Teléfono</label><input id="wb-phone" inputmode="tel"></div>
+              <div><label for="wb-notice">Antelación (h)</label><input id="wb-notice" inputmode="decimal" value="2"></div>
+            </div>
+            <div id="wb-cf" style="display:grid;grid-template-columns:1fr 1.4fr;gap:10px">
+              <div><label for="wb-acc">Cloudflare · Account ID</label><input id="wb-acc" placeholder="32 letras y números"></div>
+              <div><label for="wb-tok">Token «Edit Cloudflare Workers»</label><input id="wb-tok" type="password" placeholder="Pegue el token"></div>
+            </div>
+            <div class="btns"><button class="b pri" type="submit" id="wb-deploy">Crear la página</button>
+              <button class="b" type="button" id="wb-save">Guardar datos</button><button class="b" type="button" id="wb-sync">Sincronizar ahora</button>
+              <button class="b danger" type="button" id="wb-off">Pausar reservas</button></div>
+          </form>
+          <div class="hint">Las clientas ven los huecos libres reales y reservan solas; la cita entra en la Agenda y le aviso por Telegram. Funciona aunque el Mac esté apagado (las recojo al encenderse).</div>
+        </div>
         <div class="box" data-sec="conex">
           <h3>Telegram (hablar con Lumi desde el móvil)</h3>
           <div id="tg-info" style="margin:0 0 10px">…</div>
@@ -1129,7 +1149,25 @@
   }
   document.querySelectorAll("#set-nav .chip").forEach(c => c.onclick = () => showSec(c.dataset.sec));
   showSec("salon");
-  async function loadSettings() { updStatus(); await loadMeta(); renderServices(); renderHours(); renderTeam(); renderMethods(); renderHf(); tgStatus(); loadClosing(); loadBackups(); }
+  async function loadSettings() { updStatus(); await loadMeta(); renderServices(); renderHours(); renderTeam(); renderMethods(); renderHf(); tgStatus(); loadClosing(); loadBackups(); renderWeb(); }
+  function renderWeb() {
+    const w = meta.web || {};
+    $("wb-name").value = w.name || ""; $("wb-addr").value = w.address || ""; $("wb-phone").value = w.phone || ""; $("wb-notice").value = w.notice_h ?? 2;
+    $("wb-cf").hidden = !!(w.url && w.has_token); $("wb-deploy").textContent = w.url ? "Actualizar la página" : "Crear la página";
+    $("wb-sync").hidden = $("wb-off").hidden = !w.url; $("wb-off").hidden = !w.on;
+    $("wb-info").innerHTML = w.url ? `${w.on ? '<span style="color:var(--ok)">✓ Activa</span>' : '<span style="color:var(--amber)">Pausada</span>'} · <a href="${esc(w.url)}" target="_blank" style="color:var(--cream)">${esc(w.url)}</a>
+        <button class="b sm" type="button" id="wb-copy" style="margin-left:8px">Copiar enlace</button>${w.error ? `<div style="color:#ffb3b3;margin-top:6px">⚠ ${esc(w.error)}</div>` : ""}
+        <div class="hint" style="margin:6px 0 0">Ponga este enlace en Instagram, Google, WhatsApp o en un cartel con código QR.</div>`
+      : `<span style="color:var(--amber)">Todavía no creada.</span> ${w.account ? "Ya tengo su Account ID de Cloudflare." : ""}`;
+    const cp = $("wb-copy"); if (cp) cp.onclick = async () => { try { await navigator.clipboard.writeText(w.url); } catch { const t = document.createElement("textarea"); t.value = w.url; document.body.appendChild(t); t.select(); document.execCommand("copy"); t.remove(); } toast("Enlace copiado"); };
+  }
+  const wbData = () => ({ name: $("wb-name").value, address: $("wb-addr").value, phone: $("wb-phone").value, notice_h: $("wb-notice").value });
+  $("wb-form").onsubmit = async e => { e.preventDefault(); $("wb-deploy").disabled = true; $("wb-deploy").textContent = "Creando… (hasta 1 min)";
+    const r = await act({ action: "web_deploy", account: $("wb-acc").value, token: $("wb-tok").value, ...wbData() }); $("wb-deploy").disabled = false;
+    if (r.ok) { $("wb-tok").value = ""; await act({ action: "web_save", ...wbData() }); } await loadMeta(); renderWeb(); };
+  $("wb-save").onclick = async () => { await act({ action: "web_save", ...wbData() }); await loadMeta(); renderWeb(); };
+  $("wb-sync").onclick = async () => { await act({ action: "web_sync" }); await loadMeta(); renderWeb(); };
+  $("wb-off").onclick = async e => { if (!armed(e.target)) return; await act({ action: "web_off" }); await loadMeta(); renderWeb(); };
   async function loadClosing() {
     let d; try { d = await get("/salon_panel?kind=closing"); } catch { return; }
     const s = d.settings || {}; $("cz-on").checked = s.on !== false; $("cz-time").value = s.time || ""; $("cz-voice").checked = s.voice !== false; $("cz-tg").checked = s.telegram !== false;

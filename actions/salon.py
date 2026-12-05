@@ -1480,7 +1480,12 @@ def hf_status() -> dict:
 
 
 def panel_meta() -> dict:
-    return {"ok": True, "hf": hf_status(),
+    try:
+        from actions import web_booking
+        web = web_booking.status()
+    except Exception:
+        web = {}
+    return {"ok": True, "hf": hf_status(), "web": web,
             "services": [{"id": s["id"], "name": s["name"], "cat": s["category"] or "", "min": s["duration_min"], "price": s["price"],
                           "products": json.loads(s["products"] or "[]")}
                          for s in q("SELECT * FROM services WHERE active=1 ORDER BY category, name")],
@@ -1609,6 +1614,29 @@ def panel_action(b: dict) -> dict:
                     items.append({"product_id": pid, "qty": round(qty, 4)})
             run("UPDATE services SET products=? WHERE id=?", (json.dumps(items), int(b["id"])))
             return {"ok": True, "msg": "Productos del servicio guardados: se descontarán solos al cobrar." if items else "El servicio ya no descuenta productos."}
+        if a in ("web_deploy", "web_save", "web_sync", "web_off"):
+            from actions import web_booking as wb
+            if a == "web_deploy":
+                r = wb.deploy(b.get("account") or "", b.get("token") or "", (b.get("name") or "").strip(),
+                              (b.get("address") or "").strip(), (b.get("phone") or "").strip())
+                return r
+            if a == "web_save":
+                wb._set_cfg(name=(b.get("name") or "").strip(), address=(b.get("address") or "").strip(),
+                            phone=(b.get("phone") or "").strip(), notice_h=max(0.0, _f(b.get("notice_h"), 2)))
+                if wb.cfg().get("url"):
+                    wb._set_cfg(on=True)
+                    threading.Thread(target=lambda: wb.sync_once(force=True), daemon=True).start()
+                return {"ok": True, "msg": "Datos de la página guardados."}
+            if a == "web_off":
+                try:
+                    c = wb.cfg()
+                    wb._admin("POST", "/api/admin/sync", {"paused": True, "salon": {"name": c.get("name"), "phone": c.get("phone")},
+                                                          "services": [], "slots": {}})
+                except Exception:
+                    pass
+                wb._set_cfg(on=False)
+                return {"ok": True, "msg": "Reservas online pausadas (la página dirá que ahora no se puede reservar)."}
+            return wb.sync_once(force=True)
         if a == "auto_charge_save":
             set_setting("auto_charge", {"on": bool(b.get("on")), "method": (b.get("method") or "").strip(),
                                         "after_min": max(0, int(_f(b.get("after_min"), 15)))})
@@ -1954,6 +1982,11 @@ def start():
     _auto_started = True
     db()
     threading.Thread(target=_auto_loop, daemon=True, name="salon-auto").start()
+    try:
+        from actions import web_booking
+        web_booking.start()
+    except Exception as e:
+        print(f"[Lumi] Reservas online no disponibles: {e}")
 
 
 # ───────────────────────── voice tool ─────────────────────────
