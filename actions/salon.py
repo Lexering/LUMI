@@ -333,9 +333,26 @@ _MES = {"enero": 1, "febrero": 2, "marzo": 3, "abril": 4, "mayo": 5, "junio": 6,
         "septiembre": 9, "setiembre": 9, "octubre": 10, "noviembre": 11, "diciembre": 12, "january": 1, "february": 2,
         "march": 3, "april": 4, "may": 5, "june": 6, "july": 7, "august": 8, "september": 9, "october": 10,
         "november": 11, "december": 12, "ene": 1, "feb": 2, "mar": 3, "abr": 4, "jun": 6, "jul": 7, "ago": 8, "sep": 9,
-        "oct": 10, "nov": 11, "dic": 12}
+        "oct": 10, "nov": 11, "dic": 12, "jan": 1, "apr": 4, "aug": 8, "sept": 9, "dec": 12}
 _NUM = {"una": 1, "uno": 1, "dos": 2, "tres": 3, "cuatro": 4, "cinco": 5, "seis": 6, "siete": 7, "ocho": 8, "nueve": 9,
         "diez": 10, "once": 11, "doce": 12}
+_WORDNUM = {
+    "un": 1, "una": 1, "uno": 1, "primero": 1, "dos": 2, "tres": 3, "cuatro": 4, "cinco": 5, "seis": 6, "siete": 7,
+    "ocho": 8, "nueve": 9, "diez": 10, "once": 11, "doce": 12, "trece": 13, "catorce": 14, "quince": 15,
+    "dieciseis": 16, "diecisiete": 17, "dieciocho": 18, "diecinueve": 19, "veinte": 20, "veintiuno": 21, "veintiuna": 21,
+    "veintiun": 21, "veintidos": 22, "veintitres": 23, "veinticuatro": 24, "veinticinco": 25, "veintiseis": 26,
+    "veintisiete": 27, "veintiocho": 28, "veintinueve": 29, "treinta": 30, "cuarenta": 40, "cincuenta": 50,
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+    "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16, "seventeen": 17,
+    "eighteen": 18, "nineteen": 19, "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+    "first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5,
+}
+_UNITS = r"(un[oa]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|one|two|three|four|five|six|seven|eight|nine)"
+_WN = r"(" + "|".join(sorted(_WORDNUM, key=len, reverse=True)) + r")"
+_MES_RE = r"(" + "|".join(sorted(_MES, key=len, reverse=True)) + r")"
+_WD_RE = r"(" + "|".join(_WD) + r")"
+_PM_RE = r"\b(de la tarde|de la noche|por la tarde|por la noche|esta tarde|esta noche|pm|p\.m\.?|p m|this afternoon|this evening|tonight|in the afternoon|in the evening)\b"
+_AM_RE = r"\b(de la manana|por la manana|esta manana|de la madrugada|am|a\.m\.?|this morning|in the morning)\b"
 
 
 def _fix_year(d: date) -> date:
@@ -352,20 +369,125 @@ def _fix_year(d: date) -> date:
     return d
 
 
+def _canon_text(text: str) -> str:
+    """Lowercase, accents out, number words → digits where they are a time, a day or an amount of days."""
+    import unicodedata
+    n = "".join(c for c in unicodedata.normalize("NFD", str(text).replace("T", " ").lower()) if unicodedata.category(c) != "Mn")
+    n = re.sub(r"[¿?¡!,;\"«»()]", " ", n).replace("’", "'")
+    n = re.sub(r"\b(\d{1,2})\s*(?:º|ª|o|a|st|nd|rd|th|ro|er|do|to)\b", r"\1", n)          # 1º, 1st, 2nd, 3ro
+    n = re.sub(r"\b(veinte|treinta|cuarenta|cincuenta|twenty|thirty|forty|fifty)(?:\s+y\s+|[\s-]+)" + _UNITS + r"\b",
+               lambda m: str(_WORDNUM[m.group(1)] + _WORDNUM[m.group(2)]), n)
+    n = re.sub(r"\bun par de\b", "2", n)
+    n = re.sub(r"\b(medio dia|mediodia|noon|midday)\b", " 12:00 ", n)
+    n = re.sub(r"\bo\s*'?\s*clock\b", " h", n)
+    def wn(m):
+        w = m.group(1)
+        pre = n[max(0, m.start() - 16):m.start()]
+        post = n[m.end():m.end() + 24]
+        timey = re.search(r"\b(las|la|at|around|about|y|menos|past|to|half|quarter)\s+$", pre) or \
+                re.match(r"\s+(y\s|menos\s|en punto|de la\s|horas?\b|pm\b|am\b|h\b|p\.m|a\.m|thirty\b|fifteen\b|forty\b|o'clock|\d)", post)
+        dayish = re.search(r"\b(dia|el)\s+$", pre) or re.match(r"\s+de\s+" + _MES_RE + r"\b", post) or \
+                 re.match(r"\s+(dias?|semanas?|days?|weeks?|meses?|months?)\b", post) or re.search(r"\b(en|in|dentro de|de aqui a|de hoy en)\s+$", pre)
+        if w in ("un", "una", "uno") and not (timey or dayish):
+            return w
+        return str(_WORDNUM[w]) if (timey or dayish) else w
+    n = re.sub(r"\b" + _WN + r"\b", wn, n)
+    return re.sub(r"\s+", " ", n).strip()
+
+
+def _find_time(n: str):
+    """(hour, minute, span) or None. Understands 10:30, 10.30, 10h30, 17 horas, 5pm, 5 y 20, 5 menos 10, las 5 y media,
+    las 5 menos cuarto, a eso de las 4, half past 5, quarter to 6, ten past 4, 5 o'clock, mediodía."""
+    pats = [
+        (r"\b(\d{1,2})\s*[:h]\s*(\d{2})(?!\d)", "hm"),
+        (r"\b(\d{1,2})\.(\d{2})(?![\d.])", "hm"),
+        (r"\bhalf past (\d{1,2})\b", "half"),
+        (r"\bquarter past (\d{1,2})\b", "qpast"),
+        (r"\bquarter to (\d{1,2})\b", "qto"),
+        (r"\b(\d{1,2}) (?:minutes )?past (\d{1,2})\b", "past"),
+        (r"\b(\d{1,2}) (?:minutes )?to (\d{1,2})\b", "to"),
+        (r"\b(\d{1,2})\s*y\s*(media|cuarto|\d{1,2})\b(?!\s*(?:de\s+" + _MES_RE + r"|dias?|/))", "y"),
+        (r"\b(\d{1,2})\s*menos\s*(cuarto|\d{1,2})\b", "menos"),
+        (r"\b(\d{1,2})\s+(\d{2})\s*(?:pm|am|p\.m|a\.m)\b", "hm"),
+        (r"\b(\d{1,2})\s*(?:h|hs|hrs|horas?|pm|am|p\.m\.?|a\.m\.?|en punto)(?![a-z])", "h"),
+        (r"\b(?:a las|a la|las|la|at|around|about|sobre|hacia|tipo)\s+(\d{1,2})\b(?!\s*(?:de\s+" + _MES_RE + r"|/|dias?))", "h"),
+    ]
+    for rx, kind in pats:
+        m = re.search(rx, n)
+        if not m:
+            continue
+        g = m.groups()
+        h = int(g[0]) if g[0].isdigit() else 0
+        mi = 0
+        if kind == "hm":
+            mi = int(g[1])
+        elif kind == "half":
+            mi = 30
+        elif kind == "qpast":
+            mi = 15
+        elif kind == "qto":
+            h, mi = h - 1, 45
+        elif kind == "past":
+            h, mi = int(g[1]), int(g[0])
+        elif kind == "to":
+            h, mi = int(g[1]) - 1, 60 - int(g[0])
+        elif kind == "y":
+            mi = 30 if g[1] == "media" else 15 if g[1] == "cuarto" else int(g[1])
+        elif kind == "menos":
+            mi = 45 if g[1] == "cuarto" else 60 - int(g[1])
+            h -= 1
+        if 0 <= h <= 23 and 0 <= mi <= 59:
+            return h, mi, m.span()
+    return None
+
+
+def _nth_day(num: int, start: date) -> date | None:
+    for k in range(0, 70):
+        c = start + timedelta(days=k)
+        if c.day == num:
+            return c
+    return None
+
+
+def day_part(text: str | None) -> str | None:
+    """«por la mañana», «a primera hora», «por la tarde», «a última hora» → morning / first / afternoon / last."""
+    n = _canon_text(text or "")
+    if re.search(r"\b(primera hora|first thing|lo antes posible|cuanto antes|asap|lo mas pronto|temprano|early)\b", n):
+        return "first"
+    if re.search(r"\b(ultima hora|last thing|lo mas tarde|late)\b", n):
+        return "last"
+    if re.search(_PM_RE, n) or re.search(r"\b(tarde|afternoon|evening|noche)\b", re.sub(r"\bmas tarde\b", "", n)):
+        return "afternoon"
+    if re.search(_AM_RE, n) or re.search(r"\b(morning)\b", n) or re.search(r"(de|por|esta|la) manana\b", n):
+        return "morning"
+    return None
+
+
 def parse_when(text: str | None) -> tuple[date | None, "time_cls | None"]:
-    """Understands Spanish/English dates and times as people say them:
+    """Understands Spanish/English dates and times however people say them, e.g.:
     '2026-12-13 10:00', '13/12 10:30', 'domingo 13 a las 10', 'el jueves a las 5 de la tarde', 'mañana 10 y media',
-    'pasado mañana', '13 de diciembre', 'el próximo lunes', 'tomorrow at 5pm'. Returns (date or None, time or None)."""
+    'pasado mañana', '13 de diciembre', 'primero de enero de 2027', 'el próximo lunes', 'el lunes que viene',
+    'el martes de la semana que viene', 'este viernes', 'el finde', 'dentro de 3 días', 'en una semana', 'de hoy en ocho',
+    'el 5 del mes que viene', 'las cinco y veinte', '5 menos 10', '17 horas', 'a eso de las 4', 'a mediodía',
+    'tomorrow at 5pm', 'next tuesday', 'in 2 days', 'half past five', 'quarter to six', 'jan 5th'.
+    Returns (date or None, time or None)."""
     from datetime import time as time_cls
     if not text:
         return None, None
-    import unicodedata
-    raw = str(text).strip()
-    n = "".join(c for c in unicodedata.normalize("NFD", raw.replace("T", " ").lower()) if unicodedata.category(c) != "Mn")
-    n = re.sub(r"[¿?¡!,;]", " ", n)
+    n = " " + _canon_text(text) + " "
     today = date.today()
     d = None
     tm = None
+    # ── «en una hora», «dentro de 2 horas y media», «en media hora», «in 30 minutes»
+    m = re.search(r"\b(?:dentro de|en|in|de aqui a)\s+(\d{1,3}|media|half an?|an?)\s*(horas?|hours?|h|minutos?|minutes?|mins?)\b(\s*y\s*media)?", n)
+    if m:
+        v = m.group(1)
+        k = 0.5 if v.startswith(("media", "half")) else 1 if v in ("a", "an") else int(v)
+        mins = k * 60 if m.group(2).startswith(("h", "hour")) else k
+        mins += 30 if m.group(3) else 0
+        t = datetime.now() + timedelta(minutes=mins)
+        t += timedelta(minutes=(5 - t.minute % 5) % 5)
+        return t.date(), time_cls(t.hour, t.minute)
     # ── explicit numeric dates
     m = re.search(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b", n)
     if m:
@@ -387,82 +509,112 @@ def parse_when(text: str | None) -> tuple[date | None, "time_cls | None"]:
             except ValueError:
                 d = None
             n = n.replace(m.group(0), " ")
-    # ── words (times removed first, so «jueves 17:30» isn't read as «the 17th»)
-    full = n
-    n = re.sub(r"\b\d{1,2}\s*[:.h]\s*\d{2}\b", " ", n)
-    n = re.sub(r"\b(?:a las|a la|las|at|sobre las|hacia las)\s+\w+(\s*y\s*(media|cuarto)|\s*menos\s*cuarto)?", " ", n)
-    n = re.sub(r"\b\d{1,2}\s*(?:h|horas?|pm|am)\b", " ", n)
+    # ── time (taken out of the text before reading the day, so «jueves 17:30» isn't «the 17th»)
+    pm = bool(re.search(_PM_RE, n))
+    am = bool(re.search(_AM_RE, n))
+    ft = _find_time(n)
+    hh = mm = None
+    if ft:
+        hh, mm, (s0, s1) = ft
+        n = n[:s0] + " " + n[s1:]
+    n = re.sub(r"\b(?:a las|a la|sobre las|hacia las|a eso de las|alrededor de las)\b", " ", n)
+    # ── day words
+    yr = re.search(r"\b(?:de|del|of)?\s*(20\d{2})\b", n)
+    year = int(yr.group(1)) if yr else None
+    if yr:
+        n = n.replace(yr.group(0), " ")
+    nm = re.search(r"\b(mes que viene|proximo mes|siguiente mes|next month)\b", n)
     if d is None:
-        if "pasado manana" in n or "day after tomorrow" in n:
+        m = re.search(r"\b(?:dentro de|en|in|de aqui a)\s+(\d{1,3})\s+(dias?|semanas?|meses?|days?|weeks?|months?)\b", n) \
+            or re.search(r"\b(\d{1,3})\s+(days?|weeks?)\s+from (?:now|today)\b", n)
+        m2 = re.search(r"\bde hoy en (\d{1,2})\b", n)
+        if m:
+            k, unit = int(m.group(1)), m.group(2)
+            d = today + (timedelta(weeks=k) if unit.startswith(("seman", "week")) else
+                         timedelta(days=30 * k) if unit.startswith(("mes", "month")) else timedelta(days=k))
+        elif m2:
+            k = int(m2.group(1))
+            d = today + timedelta(days=7 if k == 8 else 14 if k == 15 else k)
+        elif re.search(r"\b(pasado manana|day after tomorrow)\b", n):
             d = today + timedelta(days=2)
-        elif re.search(r"\bmanana\b", re.sub(r"(de|por) la manana", "", n)) or "tomorrow" in n:
+        elif re.search(r"\bmanana\b", re.sub(r"\b(de|por|esta|la|en la|in the) manana\b", "", n)) or "tomorrow" in n:
             d = today + timedelta(days=1)
-        elif re.search(r"\b(hoy|today|esta tarde|esta manana)\b", n):
+        elif re.search(r"\b(hoy|today|esta tarde|esta manana|esta noche|tonight|this (?:afternoon|morning|evening))\b", n):
             d = today
     if d is None:
-        mon = next((v for k, v in _MES.items() if re.search(rf"\b{k}\b", n)), None)
-        dm = re.search(r"\b(?:dia\s+|el\s+)?(\d{1,2})\b(?!\s*[:.h]\d)(?!\s*(?:y|menos)\b)(?!\s*(?:de la|pm|am|horas?|h)\b)", n)
+        mon = None
+        mm_ = re.search(r"\b" + _MES_RE + r"\b", n)
+        if mm_:
+            mon = _MES[mm_.group(1)]
         wd = next((v for k, v in _WD.items() if re.search(rf"\b{k}\b", n)), None)
+        nextweek = re.search(r"\b(semana que viene|proxima semana|siguiente semana|next week)\b", n)
+        dm = re.search(r"\b(\d{1,2})\s+(?:de\s+|of\s+)?" + _MES_RE + r"\b", n) or \
+             re.search(r"\b" + _MES_RE + r"\s+(?:the\s+)?(\d{1,2})\b", n)
         if mon and dm:
+            num = int(dm.group(1)) if dm.group(1).isdigit() else int(dm.group(2))
             try:
-                d = date(today.year, mon, int(dm.group(1)))
-                if d < today - timedelta(days=1):
+                d = date(year or today.year, mon, num)
+                if not year and d < today - timedelta(days=1):
                     d = d.replace(year=today.year + 1)
             except ValueError:
                 d = None
-        elif wd is not None and dm and re.search(r"\b(?:lunes|martes|miercoles|jueves|viernes|sabado|domingo|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+(?:dia\s+)?(\d{1,2})\b", n):
-            # «domingo 13»: the next date that is that day number (trust the number, check the weekday later)
-            num = int(re.search(r"\b(?:lunes|martes|miercoles|jueves|viernes|sabado|domingo|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+(?:dia\s+)?(\d{1,2})\b", n).group(1))
-            for k in range(0, 70):
-                c = today + timedelta(days=k)
-                if c.day == num:
-                    d = c
-                    break
+        elif mon:                                            # «en enero» → the 1st of that month
+            try:
+                d = date(year or today.year, mon, 1)
+                if d < today:
+                    d = today if (not year and mon == today.month) else d.replace(year=d.year + (0 if year else 1))
+            except ValueError:
+                d = None
+        elif wd is not None and re.search(r"\b" + _WD_RE + r"\s+(?:dia\s+|the\s+)?(\d{1,2})\b", n):
+            # «domingo 13»: the next date that is that day number (trust the number; the weekday is checked later)
+            d = _nth_day(int(re.search(r"\b" + _WD_RE + r"\s+(?:dia\s+|the\s+)?(\d{1,2})\b", n).group(2)), today)
         elif wd is not None:
-            k = (wd - today.weekday()) % 7
-            if re.search(r"\b(proximo|que viene|next|siguiente)\b", n) and k == 0:
-                k = 7
+            if nextweek:
+                monday = today - timedelta(days=today.weekday()) + timedelta(days=7)
+                d = monday + timedelta(days=wd)
+            else:
+                k = (wd - today.weekday()) % 7
+                if re.search(r"\b(proximo|que viene|next|siguiente)\b", n) and k == 0:
+                    k = 7
+                d = today + timedelta(days=k)
+        elif re.search(r"\b(fin de semana|finde|weekend)\b", n):
+            k = (5 - today.weekday()) % 7 if today.weekday() < 5 else 0
+            if nextweek or re.search(r"\b(proximo|que viene|next|siguiente)\b", n):
+                k += 7 if today.weekday() < 5 else (12 - today.weekday())
             d = today + timedelta(days=k)
-        elif re.search(r"\b(?:el\s+dia|dia|el)\s+(\d{1,2})\b(?!\s*[:.h]\d)", n):
-            num = int(re.search(r"\b(?:el\s+dia|dia|el)\s+(\d{1,2})\b", n).group(1))
-            for k in range(0, 70):
-                c = today + timedelta(days=k)
-                if c.day == num:
-                    d = c
-                    break
-    n = full
-    # ── time
-    pm = bool(re.search(r"\b(de la tarde|de la noche|por la tarde|pm|p\.m\.)\b", n))
-    am = bool(re.search(r"\b(de la manana|por la manana|am|a\.m\.)\b", n))
-    m = re.search(r"\b(\d{1,2})\s*[:.h]\s*(\d{2})\b", n)
-    hh = mm = None
-    if m:
-        hh, mm = int(m.group(1)), int(m.group(2))
-    else:
-        m = re.search(r"\b(?:a las|a la|las|at|sobre las|hacia las)\s+(\d{1,2}|" + "|".join(_NUM) + r")\b(\s*y\s*(media|cuarto)|\s*menos\s*cuarto)?", n) \
-            or re.search(r"\b(\d{1,2})\s*(?:h|horas?|pm|am)\b(\s*y\s*(media|cuarto)|\s*menos\s*cuarto)?", n) \
-            or re.search(r"\b(\d{1,2})\s*(y\s*(media|cuarto)|menos\s*cuarto)\b", n)
-        if m:
-            v = m.group(1)
-            hh = int(v) if v.isdigit() else _NUM.get(v, 0)
-            mm = 0
-            extra = (m.group(2) or "") if m.lastindex and m.lastindex >= 2 else ""
-            if "media" in extra:
-                mm = 30
-            elif "menos" in extra:
-                hh, mm = hh - 1, 45
-            elif "cuarto" in extra:
-                mm = 15
-        elif re.search(r"\b(mediodia|noon)\b", n):
-            hh, mm = 12, 0
+        elif nm:
+            first = (today.replace(day=1) + timedelta(days=32)).replace(day=1)
+            dn = re.search(r"\b(?:el\s+dia|dia|el|the|on the)\s+(\d{1,2})\b", n)
+            try:
+                d = first.replace(day=int(dn.group(1))) if dn else first
+            except ValueError:
+                d = first
+        elif nextweek:
+            d = today - timedelta(days=today.weekday()) + timedelta(days=7)
+        elif re.search(r"\b(?:el\s+dia|dia|el|the|on the|on)\s+(\d{1,2})\b", n):
+            d = _nth_day(int(re.search(r"\b(?:el\s+dia|dia|el|the|on the|on)\s+(\d{1,2})\b", n).group(1)), today)
+    # ── time: morning/afternoon
     if hh is not None:
         if pm and hh < 12:
             hh += 12
+        elif am and hh == 12:
+            hh = 12
         elif not am and 1 <= hh <= 7:          # the salon opens at 8: «a las 5» means 17:00
             hh += 12
         if 0 <= hh <= 23 and 0 <= (mm or 0) <= 59:
             tm = time_cls(hh, mm or 0)
     return d, tm
+
+
+def part_near(d: date, part: str | None):
+    """A target time for «por la mañana / por la tarde / a primera hora / a última hora» (to sort the free slots)."""
+    if not part:
+        return None
+    oc = _hours_for(d)
+    base = datetime.combine(d, datetime.min.time())
+    op, cl = oc if oc else (base.replace(hour=9), base.replace(hour=20))
+    return {"first": op, "morning": op.replace(hour=max(op.hour, 10)), "afternoon": datetime.combine(d, datetime.min.time()).replace(hour=17),
+            "last": cl - timedelta(minutes=60)}.get(part)
 
 
 def parse_dt(text: str | None) -> datetime | None:
@@ -714,9 +866,18 @@ def book(client_q: str, service_q: str, when: str, staff_q: str = "", phone: str
     if not svc:
         return f"No tengo el servicio «{service_q}». Servicios: " + ", ".join(s["name"] for s in q("SELECT name FROM services WHERE active=1"))
     dd, tm = parse_when(when)
+    if tm is None and dd and day_part(when) in ("first", "last"):
+        st0 = find_staff(staff_q) if staff_q else None
+        sl0 = free_slots(dd, int(svc["duration_min"]), st0["id"] if st0 else None, limit=200) if _hours_for(dd) else []
+        if sl0:                                  # «a primera / última hora»: the first / last free slot of that day
+            tm = (sl0[0] if day_part(when) == "first" else sl0[-1])[0].time()
     if tm is None:
         base = dd or date.today()
-        return ("Me falta la hora. " if dd else "Me falta el día y la hora. ") + next_slots_text(base, svc)
+        part = day_part(when)
+        near = part_near(base, part)
+        what = {"morning": "por la mañana", "afternoon": "por la tarde", "first": "a primera hora", "last": "a última hora"}.get(part or "")
+        lead = (f"¿A qué hora exacta {what}? " if what else "Me falta la hora. ") if dd else "Me falta el día y la hora. "
+        return lead + next_slots_text(base, svc, near=near)
     start = datetime.combine(dd or date.today(), tm)
     wn = next((v for k, v in _WD.items() if re.search(rf"\b{k}\b", norm(when or ""))), None)
     if dd and wn is not None and wn != dd.weekday() and re.search(r"\d{1,2}", re.sub(r"\d{1,2}\s*[:.h]\s*\d{2}", "", when or "")):
@@ -2232,9 +2393,14 @@ def _salon_tool(parameters: dict, player=None, speak=None) -> str:
             d = parse_day(a.get("date") or a.get("when"))
             if not _hours_for(d):
                 return f"El {fday(d)} el salón está cerrado. " + next_slots_text(d + timedelta(days=1), svc, st["id"] if st else None)
-            sl = free_slots(d, int(svc["duration_min"]), st["id"] if st else None, limit=30)
+            sl = free_slots(d, int(svc["duration_min"]), st["id"] if st else None, limit=60)
+            part = day_part(a.get("date") or a.get("when"))
+            if part and sl:
+                o = [x for x in sl if (x[0].hour < 14 if part in ("morning", "first") else x[0].hour >= 14)]
+                sl = (o[:3] if part == "first" else o[-3:] if part == "last" else o) or sl
+            sl = sl[:30]
             if not sl:
-                return f"El {fday(d)} no queda ningún hueco para {svc['name']}. " + next_slots_text(d + timedelta(days=1), svc, st["id"] if st else None)
+                return f"El {fday(d)} no queda ningún hueco para {svc['name']}. " + next_slots_text(d + timedelta(days=1), svc, st["id"] if st else None, near=part_near(d, part))
             return f"Huecos libres el {fday(d)} para {svc['name']}: " + ", ".join(f"{t:%H:%M}" for t, _ in sl) + "."
         if act == "cancel":
             return cancel(a.get("client", ""), a.get("when", ""), a.get("id"))
