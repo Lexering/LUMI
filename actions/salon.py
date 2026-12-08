@@ -327,43 +327,185 @@ def find_product(query: str):
     return _best(rows, query, field="_full", minimum=20)
 
 
-def parse_dt(text: str | None) -> datetime | None:
-    """'2026-11-25 17:30', '2026-11-25T17:30', '17:30' (today), 'mañana 17:30' (simple cases)."""
+_WD = {"lunes": 0, "martes": 1, "miercoles": 2, "jueves": 3, "viernes": 4, "sabado": 5, "domingo": 6,
+       "monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3, "friday": 4, "saturday": 5, "sunday": 6}
+_MES = {"enero": 1, "febrero": 2, "marzo": 3, "abril": 4, "mayo": 5, "junio": 6, "julio": 7, "agosto": 8,
+        "septiembre": 9, "setiembre": 9, "octubre": 10, "noviembre": 11, "diciembre": 12, "january": 1, "february": 2,
+        "march": 3, "april": 4, "may": 5, "june": 6, "july": 7, "august": 8, "september": 9, "october": 10,
+        "november": 11, "december": 12, "ene": 1, "feb": 2, "mar": 3, "abr": 4, "jun": 6, "jul": 7, "ago": 8, "sep": 9,
+        "oct": 10, "nov": 11, "dic": 12}
+_NUM = {"una": 1, "uno": 1, "dos": 2, "tres": 3, "cuatro": 4, "cinco": 5, "seis": 6, "siete": 7, "ocho": 8, "nueve": 9,
+        "diez": 10, "once": 11, "doce": 12}
+
+
+def _fix_year(d: date) -> date:
+    """«2025-12-13» when we are in 2026: the assistant used the wrong year — take the next date with that day."""
+    today = date.today()
+    if d < today - timedelta(days=2):
+        for y in (today.year, today.year + 1):
+            try:
+                c = d.replace(year=y)
+            except ValueError:
+                continue
+            if c >= today - timedelta(days=1):
+                return c
+    return d
+
+
+def parse_when(text: str | None) -> tuple[date | None, "time_cls | None"]:
+    """Understands Spanish/English dates and times as people say them:
+    '2026-12-13 10:00', '13/12 10:30', 'domingo 13 a las 10', 'el jueves a las 5 de la tarde', 'mañana 10 y media',
+    'pasado mañana', '13 de diciembre', 'el próximo lunes', 'tomorrow at 5pm'. Returns (date or None, time or None)."""
+    from datetime import time as time_cls
     if not text:
-        return None
-    t = text.strip().replace("T", " ")
-    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S", "%d/%m/%Y %H:%M", "%d/%m %H:%M"):
-        try:
-            d = datetime.strptime(t, fmt)
-            return d.replace(year=date.today().year) if fmt == "%d/%m %H:%M" else d
-        except ValueError:
-            pass
-    m = re.search(r"(\d{1,2})[:.h](\d{2})", t) or re.search(r"\b(\d{1,2})\s*(?:h|horas?)\b", t)
+        return None, None
+    import unicodedata
+    raw = str(text).strip()
+    n = "".join(c for c in unicodedata.normalize("NFD", raw.replace("T", " ").lower()) if unicodedata.category(c) != "Mn")
+    n = re.sub(r"[¿?¡!,;]", " ", n)
+    today = date.today()
+    d = None
+    tm = None
+    # ── explicit numeric dates
+    m = re.search(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b", n)
     if m:
-        hh, mm = int(m.group(1)), int(m.group(2)) if m.lastindex and m.lastindex >= 2 else 0
-        base = date.today()
-        n = norm(t)
-        if "pasado manana" in n:
-            base += timedelta(days=2)
-        elif "manana" in n or "tomorrow" in n:
-            base += timedelta(days=1)
-        return datetime.combine(base, datetime.min.time()).replace(hour=hh, minute=mm)
-    return None
+        try:
+            d = _fix_year(date(int(m.group(1)), int(m.group(2)), int(m.group(3))))
+        except ValueError:
+            d = None
+        n = n.replace(m.group(0), " ")
+    if d is None:
+        m = re.search(r"\b(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?\b", n)
+        if m:
+            y = int(m.group(3)) if m.group(3) else today.year
+            y = y + 2000 if y < 100 else y
+            try:
+                d = date(y, int(m.group(2)), int(m.group(1)))
+                if not m.group(3) and d < today - timedelta(days=1):
+                    d = d.replace(year=y + 1)
+                d = _fix_year(d)
+            except ValueError:
+                d = None
+            n = n.replace(m.group(0), " ")
+    # ── words (times removed first, so «jueves 17:30» isn't read as «the 17th»)
+    full = n
+    n = re.sub(r"\b\d{1,2}\s*[:.h]\s*\d{2}\b", " ", n)
+    n = re.sub(r"\b(?:a las|a la|las|at|sobre las|hacia las)\s+\w+(\s*y\s*(media|cuarto)|\s*menos\s*cuarto)?", " ", n)
+    n = re.sub(r"\b\d{1,2}\s*(?:h|horas?|pm|am)\b", " ", n)
+    if d is None:
+        if "pasado manana" in n or "day after tomorrow" in n:
+            d = today + timedelta(days=2)
+        elif re.search(r"\bmanana\b", re.sub(r"(de|por) la manana", "", n)) or "tomorrow" in n:
+            d = today + timedelta(days=1)
+        elif re.search(r"\b(hoy|today|esta tarde|esta manana)\b", n):
+            d = today
+    if d is None:
+        mon = next((v for k, v in _MES.items() if re.search(rf"\b{k}\b", n)), None)
+        dm = re.search(r"\b(?:dia\s+|el\s+)?(\d{1,2})\b(?!\s*[:.h]\d)(?!\s*(?:y|menos)\b)(?!\s*(?:de la|pm|am|horas?|h)\b)", n)
+        wd = next((v for k, v in _WD.items() if re.search(rf"\b{k}\b", n)), None)
+        if mon and dm:
+            try:
+                d = date(today.year, mon, int(dm.group(1)))
+                if d < today - timedelta(days=1):
+                    d = d.replace(year=today.year + 1)
+            except ValueError:
+                d = None
+        elif wd is not None and dm and re.search(r"\b(?:lunes|martes|miercoles|jueves|viernes|sabado|domingo|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+(?:dia\s+)?(\d{1,2})\b", n):
+            # «domingo 13»: the next date that is that day number (trust the number, check the weekday later)
+            num = int(re.search(r"\b(?:lunes|martes|miercoles|jueves|viernes|sabado|domingo|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+(?:dia\s+)?(\d{1,2})\b", n).group(1))
+            for k in range(0, 70):
+                c = today + timedelta(days=k)
+                if c.day == num:
+                    d = c
+                    break
+        elif wd is not None:
+            k = (wd - today.weekday()) % 7
+            if re.search(r"\b(proximo|que viene|next|siguiente)\b", n) and k == 0:
+                k = 7
+            d = today + timedelta(days=k)
+        elif re.search(r"\b(?:el\s+dia|dia|el)\s+(\d{1,2})\b(?!\s*[:.h]\d)", n):
+            num = int(re.search(r"\b(?:el\s+dia|dia|el)\s+(\d{1,2})\b", n).group(1))
+            for k in range(0, 70):
+                c = today + timedelta(days=k)
+                if c.day == num:
+                    d = c
+                    break
+    n = full
+    # ── time
+    pm = bool(re.search(r"\b(de la tarde|de la noche|por la tarde|pm|p\.m\.)\b", n))
+    am = bool(re.search(r"\b(de la manana|por la manana|am|a\.m\.)\b", n))
+    m = re.search(r"\b(\d{1,2})\s*[:.h]\s*(\d{2})\b", n)
+    hh = mm = None
+    if m:
+        hh, mm = int(m.group(1)), int(m.group(2))
+    else:
+        m = re.search(r"\b(?:a las|a la|las|at|sobre las|hacia las)\s+(\d{1,2}|" + "|".join(_NUM) + r")\b(\s*y\s*(media|cuarto)|\s*menos\s*cuarto)?", n) \
+            or re.search(r"\b(\d{1,2})\s*(?:h|horas?|pm|am)\b(\s*y\s*(media|cuarto)|\s*menos\s*cuarto)?", n) \
+            or re.search(r"\b(\d{1,2})\s*(y\s*(media|cuarto)|menos\s*cuarto)\b", n)
+        if m:
+            v = m.group(1)
+            hh = int(v) if v.isdigit() else _NUM.get(v, 0)
+            mm = 0
+            extra = (m.group(2) or "") if m.lastindex and m.lastindex >= 2 else ""
+            if "media" in extra:
+                mm = 30
+            elif "menos" in extra:
+                hh, mm = hh - 1, 45
+            elif "cuarto" in extra:
+                mm = 15
+        elif re.search(r"\b(mediodia|noon)\b", n):
+            hh, mm = 12, 0
+    if hh is not None:
+        if pm and hh < 12:
+            hh += 12
+        elif not am and 1 <= hh <= 7:          # the salon opens at 8: «a las 5» means 17:00
+            hh += 12
+        if 0 <= hh <= 23 and 0 <= (mm or 0) <= 59:
+            tm = time_cls(hh, mm or 0)
+    return d, tm
+
+
+def parse_dt(text: str | None) -> datetime | None:
+    """Date + time from free text (see parse_when). Without a day, today."""
+    d, tm = parse_when(text)
+    if tm is None:
+        return None
+    return datetime.combine(d or date.today(), tm)
 
 
 def parse_day(text: str | None) -> date:
     if not text:
         return date.today()
-    n = norm(text)
-    if n in ("hoy", "today"):
-        return date.today()
-    if n in ("manana", "tomorrow"):
-        return date.today() + timedelta(days=1)
-    try:
-        return datetime.fromisoformat(text.strip()[:10]).date()
-    except ValueError:
-        d = parse_dt(text + " 00:00")
-        return d.date() if d else date.today()
+    d, _ = parse_when(text)
+    return d or date.today()
+
+
+def calendar_hint(days: int = 14) -> str:
+    """The next days with their weekday (and whether the salon opens), so the assistant never mixes up dates."""
+    out = []
+    for k in range(days):
+        d = date.today() + timedelta(days=k)
+        out.append(f"{DIAS[d.weekday()][:3]} {d:%d/%m}={d.isoformat()}" + ("" if _hours_for(d) else " (cerrado)"))
+    return "; ".join(out)
+
+
+def next_slots_text(start_day: date, svc: dict, staff_id=None, days: int = 3, near=None) -> str:
+    """Free times on the next open days, starting from start_day (the ones closest to the wanted time first)."""
+    parts, d = [], start_day
+    for _ in range(21):
+        if len(parts) >= days:
+            break
+        if _hours_for(d):
+            sl = free_slots(d, int(svc["duration_min"]), staff_id, limit=60)
+            if near is not None and sl:
+                want = near.hour * 60 + near.minute
+                sl = sorted(sorted(sl, key=lambda x: abs(x[0].hour * 60 + x[0].minute - want))[:8], key=lambda x: x[0])
+            else:
+                sl = sl[:8]
+            if sl:
+                parts.append(f"{fday(d)}: " + ", ".join(f"{t:%H:%M}" for t, _ in sl))
+        d += timedelta(days=1)
+    return ("Huecos libres para " + svc["name"] + " → " + " | ".join(parts) + ".") if parts else f"No hay huecos libres en las próximas 3 semanas para {svc['name']}."
 
 
 # ───────────────────────── clients ─────────────────────────
@@ -571,13 +713,25 @@ def book(client_q: str, service_q: str, when: str, staff_q: str = "", phone: str
     svc = find_service(service_q)
     if not svc:
         return f"No tengo el servicio «{service_q}». Servicios: " + ", ".join(s["name"] for s in q("SELECT name FROM services WHERE active=1"))
-    start = parse_dt(when)
-    if not start:
-        return "Dime el día y la hora de la cita (por ejemplo 2026-12-03 17:30)."
+    dd, tm = parse_when(when)
+    if tm is None:
+        base = dd or date.today()
+        return ("Me falta la hora. " if dd else "Me falta el día y la hora. ") + next_slots_text(base, svc)
+    start = datetime.combine(dd or date.today(), tm)
+    wn = next((v for k, v in _WD.items() if re.search(rf"\b{k}\b", norm(when or ""))), None)
+    if dd and wn is not None and wn != dd.weekday() and re.search(r"\d{1,2}", re.sub(r"\d{1,2}\s*[:.h]\s*\d{2}", "", when or "")):
+        other = dd + timedelta(days=(wn - dd.weekday()) % 7)
+        return (f"Ojo: el {dd:%d/%m} es {DIAS[dd.weekday()]}, no {DIAS[wn]}. ¿Lo quiere el {fday(dd)} o el {fday(other)}"
+                + ("" if _hours_for(other) else " (ese día cerramos)") + "? Pregúntalo y vuelve a reservar con la fecha buena.")
+    if start < datetime.now() - timedelta(minutes=5):
+        return f"El {fday(start.date())} a las {start:%H:%M} ya ha pasado. " + next_slots_text(date.today(), svc)
     end = start + timedelta(minutes=int(svc["duration_min"]))
     hours = _hours_for(start.date())
-    if not hours or start < hours[0] or end > hours[1]:
-        return f"A esa hora el salón está cerrado. " + _slots_text(start.date(), svc)
+    if not hours:
+        return f"El {fday(start.date())} el salón está cerrado (sí existe ese día, pero no abrimos). " + next_slots_text(start.date() + timedelta(days=1), svc, near=start)
+    if start < hours[0] or end > hours[1]:
+        return (f"El {fday(start.date())} abrimos de {hours[0]:%H:%M} a {hours[1]:%H:%M} y {svc['name']} dura {svc['duration_min']} min, "
+                f"así que a las {start:%H:%M} no cabe. " + next_slots_text(start.date(), svc, near=start))
     client = find_client(phone or client_q) or add_client(client_q, phone=phone)
     staff = find_staff(staff_q) if staff_q else None
     if staff_q and not staff:
@@ -588,9 +742,9 @@ def book(client_q: str, service_q: str, when: str, staff_q: str = "", phone: str
                 staff = s
                 break
         else:
-            return "A esa hora no hay nadie libre. " + _slots_text(start.date(), svc)
+            return "A esa hora ya hay otra cita y no queda nadie libre. " + next_slots_text(start.date(), svc, near=start)
     elif _busy(staff["id"], start, end):
-        return f"{staff['name']} está ocupado/a a esa hora. " + _slots_text(start.date(), svc, staff["id"])
+        return f"{staff['name']} está ocupado/a a esa hora. " + next_slots_text(start.date(), svc, staff["id"], near=start)
     aid = run("""INSERT INTO appointments(client_id, staff_id, service_id, start, "end", price, notes, created)
                  VALUES(?,?,?,?,?,?,?,?)""", (client["id"], staff["id"] if staff else None, svc["id"], start.isoformat(),
                                                end.isoformat(), svc["price"], notes, now_iso()))
@@ -2023,7 +2177,8 @@ def salon_tool(parameters: dict, player=None, speak=None) -> str:
     """Every answer starts with the real date and time: Lumi runs for days and its own idea of «today» can go stale."""
     now = datetime.now()
     res = _salon_tool(parameters, player, speak)
-    return f"[Ahora: {DIAS_LARGOS[now.weekday()]} {now:%d/%m/%Y %H:%M}. «Hoy» = {now:%Y-%m-%d}] " + str(res)
+    return (f"[Ahora: {DIAS_LARGOS[now.weekday()]} {now:%d/%m/%Y %H:%M}. «Hoy» = {now:%Y-%m-%d}. "
+            f"Calendario: {calendar_hint(14)}] " + str(res))
 
 
 def _salon_tool(parameters: dict, player=None, speak=None) -> str:
@@ -2072,9 +2227,15 @@ def _salon_tool(parameters: dict, player=None, speak=None) -> str:
             return book(a.get("client", ""), a.get("service", ""), a.get("when", ""), a.get("staff", ""),
                         a.get("phone", ""), a.get("notes", ""))
         if act == "free_slots":
-            svc = find_service(a.get("service", "")) or {"name": "30 min", "duration_min": 30}
+            svc = find_service(a.get("service", "")) or {"name": "una cita de 30 min", "duration_min": 30}
             st = find_staff(a.get("staff", "")) if a.get("staff") else None
-            return _slots_text(parse_day(a.get("date")), svc, st["id"] if st else None)
+            d = parse_day(a.get("date") or a.get("when"))
+            if not _hours_for(d):
+                return f"El {fday(d)} el salón está cerrado. " + next_slots_text(d + timedelta(days=1), svc, st["id"] if st else None)
+            sl = free_slots(d, int(svc["duration_min"]), st["id"] if st else None, limit=30)
+            if not sl:
+                return f"El {fday(d)} no queda ningún hueco para {svc['name']}. " + next_slots_text(d + timedelta(days=1), svc, st["id"] if st else None)
+            return f"Huecos libres el {fday(d)} para {svc['name']}: " + ", ".join(f"{t:%H:%M}" for t, _ in sl) + "."
         if act == "cancel":
             return cancel(a.get("client", ""), a.get("when", ""), a.get("id"))
         if act == "noshow":
@@ -2207,7 +2368,7 @@ TOOL_DECLARATION = {
             "phone": {"type": "STRING", "description": "Client or staff phone"},
             "service": {"type": "STRING", "description": "Service name, e.g. corte mujer, tinte, mechas"},
             "staff": {"type": "STRING", "description": "Hairdresser / staff name"},
-            "when": {"type": "STRING", "description": "Exact date and time YYYY-MM-DD HH:MM"},
+            "when": {"type": "STRING", "description": "Day and time as the person said them ('jueves a las 5', 'domingo 13 a las 10', 'mañana 10:30') or YYYY-MM-DD HH:MM"},
             "new_when": {"type": "STRING", "description": "For edit/move: the new date and time YYYY-MM-DD HH:MM"},
             "new_client": {"type": "STRING", "description": "For edit: the new client name if it changes"},
             "formula": {"type": "STRING", "description": "Colour formula, e.g. 'Majirel 7.1 30 g + 20 vol 45 ml, 35 min'"},
