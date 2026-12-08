@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import time
+
 import numpy as np
 
 SR = 16000
@@ -123,6 +125,8 @@ def _lstm_last_hidden(x: np.ndarray) -> np.ndarray:
             c = _sigmoid(f) * c + _sigmoid(i) * np.tanh(gg)
             h = _sigmoid(o) * np.tanh(c)
             outs[:, t] = h
+            if t % 16 == 15:
+                time.sleep(0.001)          # let the voice playback run: no stutter on an old Mac
         h_seq = outs
     return h_seq[:, -1]
 

@@ -189,9 +189,11 @@ VOICE_NAME = "Kore"   # firm, professional voice
 
 # Interrumpir a Lumi hablándole encima (como Tony con JARVIS)
 BARGE_IN            = True     # False = el micro se apaga mientras habla (comportamiento antiguo)
-BARGE_IN_MIN_RMS    = 1000     # Volumen mínimo de tu voz para cortarle. Súbelo si se corta solo.
-BARGE_IN_ECHO_RATIO = 1.8      # Cuántas veces más fuerte que su propio eco tiene que ser tu voz
-BARGE_IN_FRAMES     = 3        # Bloques seguidos (~64 ms cada uno) por encima del umbral para cortarle
+BARGE_IN_MODE       = "name"   # "name": solo se le corta diciendo «Lumi» (no la cortan secadores, ruido ni su propio eco)
+                               # "loud": cualquier voz fuerte la corta (puede cortarse sola y repetir lo que dice)
+BARGE_IN_MIN_RMS    = 1400     # (modo "loud") Volumen mínimo de tu voz para cortarle. Súbelo si se corta sola.
+BARGE_IN_ECHO_RATIO = 2.4      # (modo "loud") Cuántas veces más fuerte que su propio eco tiene que ser tu voz
+BARGE_IN_FRAMES     = 5        # (modo "loud") Bloques seguidos (~64 ms cada uno) por encima del umbral para cortarle
 BARGE_IN_HOLD_S     = 2.5      # Segundos que el micro queda abierto tras detectar que le hablas
 
 # Sensibilidad del micro: sube la voz automáticamente si el micro capta bajo (clientes lejos, secadores)
@@ -1661,6 +1663,20 @@ class JarvisLive:
 
     def _on_wake(self):
         """Se ha oído «Lumi»: abrir la conversación y enviar también lo dicho justo antes."""
+        with self._speaking_lock:
+            speaking = self._is_speaking
+        if speaking:
+            # «Lumi» while she talks = stop and listen (unless she said her own name a moment ago)
+            if time.monotonic() - getattr(self, "_said_name_t", 0.0) < 3.0:
+                return
+            now = time.monotonic()
+            self._barge_until = now + BARGE_IN_HOLD_S + 1.5
+            self._cut_until = now + 8.0
+            self._awake_until = now + AWAKE_WINDOW_S
+            if self._loop is not None:
+                self._loop.call_soon_threadsafe(self._flush_playback)
+            print("[Lumi] «Lumi» mientras hablaba: me callo y escucho")
+            return
         if self._voice_lock():
             sid = self._vid.get() if self._vid is not None else None
             ok, who, score = False, None, 0.0
@@ -1697,14 +1713,21 @@ class JarvisLive:
         print(f"[Lumi] Habla: {name or 'voz desconocida'}")
         if not self._loop or not self.session:
             return
-        text = (f"[SISTEMA — no respondas a este mensaje] La persona que te habla ahora es {name}."
-                if name else
-                "[SISTEMA — no respondas a este mensaje] La persona que te habla ahora no es una voz conocida.")
-        asyncio.run_coroutine_threadsafe(
-            self.session.send_client_content(turns={"role": "user", "parts": [{"text": text}]},
-                                             turn_complete=False),
-            self._loop,
-        )
+        # Sending text while someone talks or while she answers makes Gemini cut and restart its answer
+        # (it then repeats itself), so it's kept and sent quietly when her answer has finished.
+        self._speaker_note = (f"[SISTEMA — no respondas a este mensaje] La persona que te habla ahora es {name}."
+                              if name else
+                              "[SISTEMA — no respondas a este mensaje] La persona que te habla ahora no es una voz conocida.")
+
+    async def _send_speaker_note(self, session):
+        note, self._speaker_note = getattr(self, "_speaker_note", None), None
+        if not note or session is not self.session:
+            return
+        await asyncio.sleep(0.6)
+        try:
+            await session.send_client_content(turns={"role": "user", "parts": [{"text": note}]}, turn_complete=False)
+        except Exception:
+            pass
 
     def _greet(self):
         """Saludo de arranque estilo JARVIS: una frase, una sola vez."""
@@ -2435,6 +2458,14 @@ class JarvisLive:
             if not BARGE_IN:
                 return
 
+            if BARGE_IN_MODE == "name" and wake is not None and wake.ready and not wake.failed:
+                # only «Lumi» stops her: the wake-word detector listens, Gemini doesn't hear her own echo
+                if time.monotonic() < self._barge_until:
+                    self._queue_mic(loop, data)
+                else:
+                    wake.feed(indata.copy())
+                return
+
             # Lumi está hablando: solo dejamos pasar tu voz si suena claramente
             # por encima de su propio eco, para que pueda interrumpirse sin cortarse solo.
             now = time.monotonic()
@@ -2567,6 +2598,8 @@ class JarvisLive:
                             txt = _clean_transcript(sc.output_transcription.text)
                             if txt:
                                 out_buf.append(txt)
+                                if "lumi" in txt.lower():
+                                    self._said_name_t = time.monotonic()
 
                         if sc.input_transcription and sc.input_transcription.text:
                             txt = _clean_transcript(sc.input_transcription.text)
@@ -2576,6 +2609,8 @@ class JarvisLive:
                         if sc.turn_complete:
                             self._cut_until = 0.0
                             self._turn_gate = None
+                            if getattr(self, "_speaker_note", None):
+                                asyncio.create_task(self._send_speaker_note(session))
                             if self._turn_done_event:
                                 self._turn_done_event.set()
 
@@ -2622,12 +2657,14 @@ class JarvisLive:
             channels=CHANNELS,
             dtype="int16",
             blocksize=CHUNK_SIZE,
-            latency="high",            # bigger device buffer: no stutter when the network jitters
+            latency=0.25,              # bigger device buffer: no stutter when the Mac is busy for a moment
         )
         stream.start()
-        # Jitter buffer: at the start of each answer, wait for ~0.3 s of audio before playing
-        prebuffer_bytes = int(RECEIVE_SAMPLE_RATE * 2 * CHANNELS * 0.40)
+        # Jitter buffer: at the start of each answer, wait for some audio before playing. If the voice still
+        # runs dry in the middle of an answer, the buffer grows (up to 1.2 s) so it doesn't sound choppy again.
+        jit = 0.45
         need_buffer = False
+        underflows = 0
         try:
             while True:
                 try:
@@ -2636,6 +2673,10 @@ class JarvisLive:
                         timeout=0.1
                     )
                 except asyncio.TimeoutError:
+                    if self._is_speaking and not need_buffer and not (
+                            self._turn_done_event and self._turn_done_event.is_set()):
+                        jit = min(1.2, jit + 0.2)    # ran dry mid-answer: keep more audio in hand from now on
+                        print(f"[Lumi] Audio: la voz llegó con retraso; colchón ahora {jit:.2f} s")
                     need_buffer = True            # audio stopped arriving: buffer again before resuming
                     if self._hud is not None:
                         self._hud.set_level("out", 0.0)
@@ -2651,7 +2692,8 @@ class JarvisLive:
                     self._speak_t0 = time.monotonic()
                 if not self._is_speaking or need_buffer:
                     need_buffer = False
-                    t_end = time.monotonic() + 0.35
+                    prebuffer_bytes = int(RECEIVE_SAMPLE_RATE * 2 * CHANNELS * jit)
+                    t_end = time.monotonic() + jit + 0.25
                     while len(chunk) < prebuffer_bytes and time.monotonic() < t_end:
                         try:
                             chunk += await asyncio.wait_for(self.audio_in_queue.get(), timeout=0.05)
@@ -2663,7 +2705,10 @@ class JarvisLive:
                     pcm = np.frombuffer(chunk, dtype=np.int16).astype(np.float32)
                     if pcm.size:
                         self._hud.set_level("out", float(np.sqrt(np.mean(pcm * pcm))) / 7000)
-                await asyncio.to_thread(stream.write, chunk)
+                if await asyncio.to_thread(stream.write, chunk):
+                    underflows += 1
+                    if underflows in (3, 20, 100):
+                        print(f"[Lumi] Audio: el Mac no dio abasto {underflows} veces (posibles cortes)")
         except Exception as e:
             print(f"[JARVIS] Play error: {e}")
             raise
