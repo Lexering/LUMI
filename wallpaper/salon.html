@@ -1173,7 +1173,7 @@
     $("wb-cf").hidden = !!(w.url && w.has_token); $("wb-deploy").textContent = w.url ? "Actualizar la página" : "Crear la página";
     $("wb-sync").hidden = $("wb-off").hidden = !w.url; $("wb-off").hidden = !w.on;
     $("wb-info").innerHTML = w.url ? `${w.on ? '<span style="color:var(--ok)">✓ Activa</span>' : '<span style="color:var(--amber)">Pausada</span>'} · <a href="${esc(w.url)}" target="_blank" style="color:var(--cream)">${esc(w.url)}</a>
-        <button class="b sm" type="button" id="wb-copy" style="margin-left:8px">Copiar enlace</button>${w.error ? `<div style="color:#ffb3b3;margin-top:6px">⚠ ${esc(w.error)}</div>` : ""}
+        <button class="b sm" type="button" id="wb-copy" style="margin-left:8px">Copiar enlace</button>${w.tg_cloud ? `<div style="color:var(--ok);margin-top:6px">☁️ Telegram con el ordenador apagado: activo (la nube contesta si Lumi lleva ~10 min apagada)</div>` : `<div style="color:var(--dim);margin-top:6px">☁️ Para que Lumi conteste en Telegram con el ordenador apagado, conecte antes Telegram.</div>`}${w.error ? `<div style="color:#ffb3b3;margin-top:6px">⚠ ${esc(w.error)}</div>` : ""}
         <div class="hint" style="margin:6px 0 0">Ponga este enlace en Instagram, Google, WhatsApp o en un cartel con código QR.</div>`
       : `<span style="color:var(--amber)">Todavía no creada.</span> ${w.account ? "Ya tengo su Account ID de Cloudflare." : ""}`;
     const cp = $("wb-copy"); if (cp) cp.onclick = async () => { try { await navigator.clipboard.writeText(w.url); } catch { const t = document.createElement("textarea"); t.value = w.url; document.body.appendChild(t); t.select(); document.execCommand("copy"); t.remove(); } toast("Enlace copiado"); };

@@ -56,13 +56,36 @@ def _set_cfg(**kw):
     salon.set_setting("web_booking", c)
 
 
+def _cloud_secrets() -> dict:
+    """Telegram + Gemini keys the cloud copy of Lumi needs (they live as Cloudflare secrets, never in the page)."""
+    out = {}
+    try:
+        from actions import telegram_link
+        t = telegram_link._cfg()
+        if t.get("token") and t.get("chat_id"):
+            out.update(TG_TOKEN=str(t["token"]), TG_CHAT=str(t["chat_id"]))
+    except Exception:
+        pass
+    if out and _keys().get("gemini_api_key"):
+        out["GEMINI_KEY"] = str(_keys()["gemini_api_key"])
+    return out
+
+
+def _worker_hash() -> str:
+    """Changes when the page's code OR the Telegram/Gemini keys change → Lumi re-publishes it by itself."""
+    h = hashlib.sha1(WORKER_FILE.read_bytes())
+    h.update(json.dumps(_cloud_secrets(), sort_keys=True).encode())
+    return h.hexdigest()
+
+
 def status() -> dict:
     c = cfg()
     k = _keys()
     return {"on": bool(c.get("on")), "url": c.get("url", ""), "name": c.get("name", ""), "address": c.get("address", ""),
             "phone": c.get("phone", ""), "notice_h": c.get("notice_h", 2),
             "has_token": bool(k.get("cloudflare_workers_token")), "account": bool(k.get("cloudflare_account_id")),
-            "error": _last.get("error", ""), "last_sync": _last.get("pushed", 0)}
+            "error": _last.get("error", ""), "last_sync": _last.get("pushed", 0),
+            "tg_cloud": bool(c.get("url") and _cloud_secrets())}
 
 
 # ───────────────────────── Cloudflare API ─────────────────────────
@@ -122,13 +145,21 @@ def deploy(account: str = "", token: str = "", name: str = "", address: str = ""
             if not kv:
                 kv = _cf("POST", f"/accounts/{account}/storage/kv/namespaces", token, json={"title": "lumi-reservas"})["id"]
         # 3. the page itself
-        meta = {"main_module": "worker.js", "compatibility_date": "2025-01-01",
-                "bindings": [{"type": "kv_namespace", "name": "BOOK", "namespace_id": kv},
-                             {"type": "secret_text", "name": "ADMIN_KEY", "text": admin}]}
+        bindings = [{"type": "kv_namespace", "name": "BOOK", "namespace_id": kv},
+                    {"type": "secret_text", "name": "ADMIN_KEY", "text": admin}]
+        for name_, val in _cloud_secrets().items():          # Lumi en la nube: Telegram with the Mac off
+            bindings.append({"type": "secret_text", "name": name_, "text": val})
+        meta = {"main_module": "worker.js", "compatibility_date": "2025-01-01", "bindings": bindings}
         files = {"metadata": (None, json.dumps(meta), "application/json"),
                  "worker.js": ("worker.js", WORKER_FILE.read_bytes(), "application/javascript+module")}
         _cf("PUT", f"/accounts/{account}/workers/scripts/{script}", token, files=files)
-        # 4. publish it on workers.dev
+        # 4. every minute the page checks whether the Mac is off, and then answers Telegram itself
+        try:
+            _cf("PUT", f"/accounts/{account}/workers/scripts/{script}/schedules", token,
+                json=[{"cron": "* * * * *"}] if _cloud_secrets() else [])
+        except RuntimeError as e:
+            print(f"[Lumi] Telegram en la nube: no pude programar la comprobación ({e})")
+        # 5. publish it on workers.dev
         _cf("POST", f"/accounts/{account}/workers/scripts/{script}/subdomain", token,
             json={"enabled": True, "previews_enabled": False})
     except Exception as e:
@@ -137,7 +168,7 @@ def deploy(account: str = "", token: str = "", name: str = "", address: str = ""
     url = f"https://{script}.{sub}.workers.dev"
     _save_keys({"cloudflare_account_id": account, "cloudflare_workers_token": token, "web_booking_admin": admin,
                 "web_booking_kv": kv})
-    _set_cfg(worker_hash=hashlib.sha1(WORKER_FILE.read_bytes()).hexdigest())
+    _set_cfg(worker_hash=_worker_hash())
     _set_cfg(on=True, url=url, script=script, name=name or c.get("name") or "", address=address or c.get("address", ""),
              phone=phone or c.get("phone", ""))
     _last.update(hash="", error="")
@@ -263,6 +294,17 @@ def _notify(it: dict, ok: bool, msg: str):
         when = f"{salon.fday(d.date())} a las {it['time']}"
     except Exception:
         when = f"{it.get('date')} {it.get('time')}"
+    if it.get("source") == "telegram":
+        txt = (f"📅 Cita apuntada desde Telegram (Lumi en la nube) ya en la agenda: {it.get('name')} — {it.get('service_name')}, {when}."
+               if ok else f"⚠️ La cita que apuntó por Telegram no cabe en la agenda: {it.get('name')}, {it.get('service_name')}, "
+                          f"{when}. Motivo: {msg[:160]}")
+        try:
+            from actions import telegram_link
+            telegram_link.send(txt)
+        except Exception:
+            pass
+        print(f"[Lumi] {txt}")
+        return
     txt = (f"🌐 Nueva reserva online: {it.get('name')} ({it.get('phone')}) — {it.get('service_name')}, {when}."
            if ok else f"🌐 Reserva online que no pude meter en la agenda: {it.get('name')} ({it.get('phone')}), "
                       f"{it.get('service_name')}, {when}. Motivo: {msg[:160]}")
@@ -284,11 +326,12 @@ def _notify(it: dict, ok: bool, msg: str):
 
 def sync_once(force: bool = False) -> dict:
     """Collect new bookings, then publish the free slots if they changed."""
-    if not cfg().get("on"):
+    tg_cloud = bool(cfg().get("url") and _cloud_secrets())
+    if not cfg().get("on") and not tg_cloud:
         return {"ok": False, "msg": "Las reservas online están apagadas."}
     got = 0
-    try:                                   # Lumi updated the page's code: publish the new version
-        wh = hashlib.sha1(WORKER_FILE.read_bytes()).hexdigest()
+    try:                                   # Lumi updated the page's code (or the keys): publish the new version
+        wh = _worker_hash()
         if cfg().get("worker_hash") and cfg().get("worker_hash") != wh and _keys().get("cloudflare_workers_token"):
             r = deploy(name=cfg().get("name", ""), address=cfg().get("address", ""), phone=cfg().get("phone", ""))
             print(f"[Lumi] Reservas online: página actualizada ({r.get('msg')})")
@@ -312,10 +355,13 @@ def sync_once(force: bool = False) -> dict:
             got = len(res)
             force = True
         data = availability()
-        h = hashlib.sha1(json.dumps(data, sort_keys=True).encode()).hexdigest()
-        if force or h != _last["hash"] or time.time() - _last["pushed"] > 6 * 3600:
-            _admin("POST", "/api/admin/sync", data)
-            _last.update(hash=h, pushed=time.time())
+        if cfg().get("on"):
+            h = hashlib.sha1(json.dumps(data, sort_keys=True).encode()).hexdigest()
+            if force or h != _last["hash"] or time.time() - _last["pushed"] > 6 * 3600:
+                _admin("POST", "/api/admin/sync", data)
+                _last.update(hash=h, pushed=time.time())
+        if tg_cloud:
+            _cloud_sync(data, force)
         _last["error"] = ""
         return {"ok": True, "msg": f"Sincronizado. Reservas nuevas: {got}."}
     except Exception as e:
@@ -324,10 +370,73 @@ def sync_once(force: bool = False) -> dict:
         return {"ok": False, "msg": f"No pude sincronizar: {e}"}
 
 
+def _snapshot(data: dict) -> dict:
+    """What the cloud Lumi may know while the Mac is off. No phones, allergies or client files: only the agenda."""
+    from actions import salon
+    start_d = date.today() - timedelta(days=1)
+    rows = salon.q("""SELECT a.start, a.status, c.name client, s.name service, st.name staff FROM appointments a
+                      LEFT JOIN clients c ON c.id=a.client_id LEFT JOIN services s ON s.id=a.service_id
+                      LEFT JOIN staff st ON st.id=a.staff_id
+                      WHERE a.status IN ('booked','confirmed','done') AND a.start>=? AND a.start<? ORDER BY a.start""",
+                   (start_d.isoformat(), (start_d + timedelta(days=DAYS_AHEAD + 1)).isoformat()))
+    texts = {}
+    for key, fn in (("caja", lambda: salon.report("today")), ("cierre", salon.closing_summary),
+                    ("resumen", salon.week_report), ("informe", lambda: salon.report_text("month")),
+                    ("stock", lambda: salon.stock_text("all")), ("falta", lambda: salon.stock_text("missing"))):
+        try:
+            texts[key] = str(fn())[:3500]
+        except Exception:
+            pass
+    return {"appts": [{"d": r["start"][:10], "t": r["start"][11:16], "client": r["client"] or "", "service": r["service"] or "",
+                       "staff": r["staff"] or ""} for r in rows],
+            "services": data.get("services", []), "slots": data.get("slots", {}), "texts": texts}
+
+
+def _cloud_sync(data: dict, force: bool = False):
+    """Every 5 min (or when something changes) Lumi tells the cloud copy «I'm on» and what the agenda looks like.
+    When the Mac comes back after the cloud has been answering, Lumi says so and reads the notes left for it."""
+    snap = _snapshot(data)
+    h = hashlib.sha1(json.dumps(snap, sort_keys=True, default=str).encode()).hexdigest()
+    dt = time.time() - _last.get("snap_t", 0)
+    # every 5 min (sooner if the agenda changed, but never more than every 2 min: Cloudflare's free plan allows 1000 writes/day)
+    if force or dt > 300 or (h != _last.get("snap_hash") and dt > 120):
+        _kv("PUT", "tg_snap", json.dumps({**snap, "ts": int(time.time() * 1000)}, ensure_ascii=False))
+        _last.update(snap_hash=h, snap_t=time.time())
+    if time.time() - _last.get("state_t", 0) < 120 and not force:
+        return
+    _last["state_t"] = time.time()
+    raw = _kv("GET", "tg_state")
+    st = json.loads(raw) if raw else {}
+    if st.get("mode") != "cloud":
+        return
+    _kv("PUT", "tg_state", json.dumps({**st, "mode": "mac"}))
+    notes = json.loads(_kv("GET", "tg_notes") or "[]")
+    if notes:
+        _kv("PUT", "tg_notes", "[]")
+    msg = (f"✅ Lumi vuelve a estar encendida en el salón. Mientras estaba apagada le contesté {st.get('handled', 0)} "
+           f"mensaje(s) desde la nube.")
+    if notes:
+        msg += "\n\n📝 Recados que me dejó:\n" + "\n".join(
+            f"• {datetime.fromtimestamp(n['ts'] / 1000).strftime('%d/%m %H:%M')} — {n['text']}" for n in notes)
+    try:
+        from actions import telegram_link
+        telegram_link.send(msg)
+    except Exception:
+        pass
+    try:
+        from actions import notify
+        notify._log("AVISO: " + msg)
+        if notes:
+            notify.say(f"Mirta, mientras estaba apagada me dejó {len(notes)} recado{'s' if len(notes) != 1 else ''} "
+                       f"por Telegram. Se los he mandado al móvil.")
+    except Exception:
+        pass
+
+
 def _loop():
     while True:
         try:
-            if cfg().get("on"):
+            if cfg().get("on") or (cfg().get("url") and _cloud_secrets()):
                 sync_once()
         except Exception as e:
             print(f"[Lumi] Reservas online: {e}")

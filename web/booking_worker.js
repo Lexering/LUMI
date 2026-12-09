@@ -80,8 +80,206 @@ export default {
     } catch (e) {
       return J({ ok: false, msg: "Error: " + e.message }, 500);
     }
+  },
+
+  // Every minute: if the salon's Mac has been silent for a while, Lumi answers Telegram from here
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(cloudTelegram(env).catch(e => console.log("tg cloud: " + (e && e.message))));
   }
 };
+
+// ═══════════════════ Lumi en la nube (Telegram con el Mac apagado) ═══════════════════
+// KV: tg_snap (lo que Lumi sube cada 5 min: agenda, huecos, textos de caja/stock), tg_state (offset, modo),
+//     tg_notes (recados para cuando vuelva el Mac). Secretos: TG_TOKEN, TG_CHAT, GEMINI_KEY.
+const MAC_SILENT_MS = 11 * 60 * 1000;
+const TZ = "Europe/London";
+const DIAS = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
+
+function nowLocal() {
+  const f = new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
+  const o = Object.fromEntries(f.formatToParts(new Date()).map(x => [x.type, x.value]));
+  return { date: `${o.year}-${o.month}-${o.day}`, time: `${o.hour === "24" ? "00" : o.hour}:${o.minute}` };
+}
+function addDays(iso, n) { const d = new Date(iso + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+function fday(iso) { const d = new Date(iso + "T12:00:00Z"); return `${DIAS[d.getUTCDay()]} ${d.getUTCDate()}/${d.getUTCMonth() + 1}`; }
+function stamp(ts) {
+  return new Intl.DateTimeFormat("es-ES", { timeZone: TZ, day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(ts));
+}
+
+async function tg(env, method, params) {
+  const r = await fetch(`https://api.telegram.org/bot${env.TG_TOKEN}/${method}`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(params || {}) });
+  return r.json();
+}
+async function say(env, text) {
+  for (let i = 0; i < Math.max(text.length, 1); i += 4000)
+    await tg(env, "sendMessage", { chat_id: env.TG_CHAT, text: "☁️ " + text.slice(i, i + 4000) });
+}
+
+async function cloudTelegram(env) {
+  if (!env.TG_TOKEN || !env.TG_CHAT) return;
+  const snap = await env.BOOK.get("tg_snap", "json");
+  if (snap && Date.now() - (snap.ts || 0) < MAC_SILENT_MS) return;          // the Mac is on: it answers
+  const st = (await env.BOOK.get("tg_state", "json")) || {};
+  const r = await tg(env, "getUpdates", { offset: st.offset || undefined, timeout: 0, limit: 20, allowed_updates: ["message"] });
+  if (!r.ok) return;                                                        // 409 = the Mac is reading: leave it
+  const ups = r.result || [];
+  if (!ups.length) return;
+  let offset = st.offset || 0, handled = st.mode === "cloud" ? (st.handled || 0) : 0;
+  const fresh = st.mode !== "cloud";
+  if (fresh)
+    await say(env, "El ordenador de Lumi está apagado o sin internet. Le contesto yo desde la nube" +
+      (snap ? ` con los datos de las ${stamp(snap.ts)}.` : ".") + " Puedo ver la agenda, los huecos y apuntar citas; lo demás lo dejo anotado para cuando Lumi vuelva.");
+  for (const u of ups) {
+    offset = u.update_id + 1;
+    const m = u.message;
+    if (!m || String(m.chat?.id) !== String(env.TG_CHAT)) continue;        // only the salon's own account
+    try { await handle(env, m, snap); handled++; }
+    catch (e) { await say(env, "No he podido responder a eso ahora mismo. Inténtelo de nuevo en un minuto."); }
+  }
+  await tg(env, "getUpdates", { offset, timeout: 0, limit: 1 });            // confirm: the Mac won't answer them again
+  await env.BOOK.put("tg_state", JSON.stringify({ mode: "cloud", since: st.since && !fresh ? st.since : Date.now(), offset, handled }));
+}
+
+// appointments the Mac uploaded + the ones booked from here that the Mac hasn't taken yet
+async function apptsOn(env, snap, day) {
+  const a = (snap?.appts || []).filter(x => x.d === day).map(x => ({ ...x }));
+  for (const q of await getQueue(env))
+    if (q.date === day) a.push({ d: q.date, t: q.time, client: q.name, service: q.service_name, staff: q.staff || "", pending: true });
+  return a.sort((x, y) => x.t.localeCompare(y.t));
+}
+function apptLine(x) { return `• ${x.t} ${x.client || "¿?"} · ${x.service || ""}${x.staff ? " · " + x.staff : ""}${x.pending ? " (pendiente de pasar a la agenda)" : ""}`; }
+async function agendaText(env, snap, day) {
+  const a = await apptsOn(env, snap, day);
+  return a.length ? `${a.length} cita(s) el ${fday(day)}:\n${a.map(apptLine).join("\n")}` : `No hay citas el ${fday(day)}.`;
+}
+function freeTimes(snap, day, min) {
+  const s = (snap?.slots || {})[day] || {};
+  const k = s[String(min)] ? String(min) : Object.keys(s).sort((a, b) => a - b)[0];
+  return k ? s[k] || [] : [];
+}
+async function freeNow(env, snap, day, min) {
+  const pend = (await getQueue(env)).filter(x => x.date === day);
+  const now = nowLocal();
+  return freeTimes(snap, day, min).filter(t => (day !== now.date || t > now.time) &&
+    !pend.some(x => toMin(t) < toMin(x.time) + x.min && toMin(x.time) < toMin(t) + +min));
+}
+function old(snap, key, label) {
+  const t = snap?.texts?.[key];
+  return t ? `${t}\n\n(${label} de las ${stamp(snap.ts)}, la última vez que el ordenador de Lumi estuvo encendido)` :
+             "No tengo ese dato aquí en la nube. Se lo doy en cuanto el ordenador de Lumi esté encendido.";
+}
+
+async function handle(env, m, snap) {
+  let text = (m.text || m.caption || "").trim();
+  const today = nowLocal().date;
+  if (text.startsWith("/")) {
+    const cmd = text.split(/\s/)[0].split("@")[0].toLowerCase().replace("ñ", "n"), arg = text.split(/\s+/).slice(1).join(" ");
+    const out = {
+      "/hoy": () => agendaText(env, snap, today), "/manana": () => agendaText(env, snap, addDays(today, 1)),
+      "/semana": async () => { const r = []; for (let i = 0; i < 7; i++) { const a = await apptsOn(env, snap, addDays(today, i)); if (a.length) r.push(`${fday(addDays(today, i))}:\n${a.map(apptLine).join("\n")}`); } return r.length ? "📅 Próximas citas:\n\n" + r.join("\n\n") : "📅 No hay citas en los próximos 7 días."; },
+      "/huecos": async () => { const t = await freeNow(env, snap, today, 30); return t.length ? `🕐 Huecos libres hoy: ${t.join(", ")}` : "🕐 Hoy ya no quedan huecos libres."; },
+      "/caja": () => old(snap, "caja", "Datos"), "/cierre": () => old(snap, "cierre", "Datos"), "/resumen": () => old(snap, "resumen", "Datos"),
+      "/informe": () => old(snap, "informe", "Datos"), "/stock": () => old(snap, "stock", "Inventario"), "/falta": () => old(snap, "falta", "Inventario"),
+      "/estado": () => "⚠️ El ordenador de Lumi está apagado o sin internet" + (snap ? ` desde las ${stamp(snap.ts)} más o menos.` : ".") + " Le contesto yo desde la nube.",
+      "/start": () => HELP_CLOUD, "/ayuda": () => HELP_CLOUD, "/help": () => HELP_CLOUD,
+    }[cmd];
+    await say(env, out ? await out() : "Eso solo lo puedo hacer con el ordenador de Lumi encendido. Escríbamelo con palabras y se lo dejo anotado.");
+    return;
+  }
+  // voice note → Gemini listens to it directly
+  let audio = null;
+  const v = m.voice || m.audio;
+  if (v) {
+    if ((v.duration || 0) > 120) { await say(env, "El audio es muy largo. Mándeme uno de menos de 2 minutos, por favor."); return; }
+    const f = await tg(env, "getFile", { file_id: v.file_id });
+    if (f.ok) {
+      const buf = new Uint8Array(await (await fetch(`https://api.telegram.org/file/bot${env.TG_TOKEN}/${f.result.file_path}`)).arrayBuffer());
+      let bin = ""; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+      audio = { mime: v.mime_type || "audio/ogg", data: btoa(bin) };
+    }
+  }
+  if (!text && !audio) { await say(env, "Desde la nube solo puedo leer textos y audios. Las fotos y documentos, cuando el ordenador de Lumi esté encendido."); return; }
+  if (!env.GEMINI_KEY) { await say(env, "Desde la nube solo entiendo los comandos (/hoy, /manana, /semana, /huecos…). " + HELP_CLOUD); return; }
+  const ans = await ask(env, snap, text, audio);
+  if (ans.heard) await say(env, `🎙 «${ans.heard}»`);
+  let reply = ans.reply || "Perdone, no le he entendido.";
+  if (ans.book && ans.book.service_id) {
+    const res = await cloudBook(env, snap, ans.book);
+    reply = res.ok ? `✅ Apuntado: ${ans.book.client} · ${res.svc} · ${fday(ans.book.date)} a las ${ans.book.time}. Lo paso a la agenda en cuanto el ordenador de Lumi se encienda.` :
+                     `${res.msg}${res.alt?.length ? " Huecos libres ese día: " + res.alt.slice(0, 8).join(", ") + "." : ""}`;
+  }
+  if (ans.note) {
+    const notes = (await env.BOOK.get("tg_notes", "json")) || [];
+    notes.push({ ts: Date.now(), text: String(ans.note).slice(0, 500) });
+    await env.BOOK.put("tg_notes", JSON.stringify(notes.slice(-50)));
+    if (!/anot/i.test(reply)) reply += "\n📝 Se lo dejo anotado para cuando Lumi vuelva.";
+  }
+  await say(env, reply);
+}
+
+async function cloudBook(env, snap, b) {
+  const svc = (snap?.services || []).find(s => String(s.id) === String(b.service_id));
+  if (!svc) return { ok: false, msg: "No encuentro ese servicio." };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(b.date || "") || !/^\d{2}:\d{2}$/.test(b.time || "")) return { ok: false, msg: "Dígame el día y la hora de la cita." };
+  const free = await freeNow(env, snap, b.date, svc.min);
+  if (!free.includes(b.time)) return { ok: false, msg: `Las ${b.time} del ${fday(b.date)} no están libres para ${svc.name}.`, alt: free };
+  const q = await getQueue(env);
+  q.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), service: svc.id, service_name: svc.name, min: svc.min,
+           date: b.date, time: b.time, name: String(b.client || "").slice(0, 60) || "Clienta", phone: String(b.phone || "").replace(/[^\d+ ]/g, "").slice(0, 20),
+           email: "", notes: "📱 Apuntada por Telegram (Lumi en la nube)" + (b.notes ? ". " + String(b.notes).slice(0, 200) : ""), staff: "", source: "telegram", ts: Date.now() });
+  await env.BOOK.put("queue", JSON.stringify(q.slice(-200)));
+  return { ok: true, svc: svc.name };
+}
+
+async function ask(env, snap, text, audio) {
+  const now = nowLocal();
+  const days = [];
+  for (let i = 0; i < 14; i++) {
+    const d = addDays(now.date, i), a = await apptsOn(env, snap, d);
+    const fr = await freeNow(env, snap, d, 30);
+    days.push(`${d} (${fday(d)}): citas ${a.length ? a.map(x => `${x.t} ${x.client || "¿?"} ${x.service || ""}${x.staff ? " con " + x.staff : ""}`).join("; ") : "ninguna"}` +
+              ` | huecos de 30 min: ${fr.length ? fr.join(" ") : "ninguno o cerrado"}`);
+  }
+  const notes = (await env.BOOK.get("tg_notes", "json")) || [];
+  const sys = `Eres Lumi, la asistente del salón de peluquería. Hablas con Mirta (la dueña) por Telegram, en español, de usted, tono profesional y breve.
+AHORA el ordenador del salón está apagado: respondes desde la nube con los datos de las ${snap ? stamp(snap.ts) : "(sin datos)"}.
+Hoy es ${fday(now.date)} (${now.date}) y son las ${now.time} (hora de Reino Unido). Dinero en libras (£).
+Puedes: consultar agenda y huecos, apuntar citas nuevas (si el hueco está libre), y anotar recados para cuando Lumi vuelva (cancelar o cambiar citas, cobros, avisos, cualquier otra cosa que no puedas hacer aquí).
+No puedes cobrar, cancelar, mover citas ni ver fichas de clientas: en esos casos anótalo como recado y díselo.
+No inventes datos que no estén abajo.
+
+SERVICIOS (id · nombre · minutos): ${(snap?.services || []).map(s => `${s.id} · ${s.name} · ${s.min}`).join(" | ") || "desconocidos"}
+AGENDA Y HUECOS (próximos 14 días):
+${days.join("\n")}
+CAJA (de esa hora): ${snap?.texts?.caja || "sin datos"}
+STOCK QUE FALTA: ${snap?.texts?.falta || "sin datos"}
+RECADOS YA ANOTADOS: ${notes.map(n => n.text).join(" | ") || "ninguno"}
+
+Responde SOLO con JSON: {"heard": "lo que dijo el audio, o vacío si fue texto", "reply": "tu respuesta",
+"book": null o {"client": "nombre", "phone": "si lo dijo", "service_id": id, "date": "AAAA-MM-DD", "time": "HH:MM", "notes": ""},
+"note": null o "recado a anotar para Lumi"}.
+Solo rellena "book" si Mirta pide claramente apuntar una cita con día, hora y servicio; si falta algo, pregúntalo en "reply".`;
+  const parts = [];
+  if (audio) parts.push({ inline_data: { mime_type: audio.mime, data: audio.data } }, { text: "Mensaje de voz de Mirta (arriba)." + (text ? " Texto: " + text : "") });
+  else parts.push({ text });
+  for (const model of ["gemini-2.5-flash", "gemini-flash-latest"]) {
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: "POST", headers: { "content-type": "application/json", "x-goog-api-key": env.GEMINI_KEY },
+      body: JSON.stringify({ system_instruction: { parts: [{ text: sys }] }, contents: [{ role: "user", parts }],
+                             generationConfig: { responseMimeType: "application/json", temperature: 0.3, thinkingConfig: { thinkingBudget: 0 } } }) });
+    if (!r.ok) continue;
+    const d = await r.json();
+    const raw = (d.candidates?.[0]?.content?.parts || []).map(p => p.text || "").join("");
+    try { return JSON.parse(raw.replace(/^```(json)?|```$/g, "").trim()); } catch { if (raw) return { reply: raw }; }
+  }
+  return { reply: "Ahora mismo no puedo pensar la respuesta (Google no responde). Pruebe con /hoy, /manana, /semana o /huecos." };
+}
+
+const HELP_CLOUD = "Ahora le contesto desde la nube porque el ordenador de Lumi está apagado.\n\n" +
+  "Puede escribirme o mandarme un audio: «¿qué citas hay mañana?», «apunta a Ana el jueves a las 10 para un corte», «recuérdame llamar al proveedor».\n\n" +
+  "/hoy · /manana · /semana · /huecos – agenda al día\n/caja · /cierre · /resumen · /informe · /stock · /falta – datos de la última vez que Lumi estuvo encendida\n" +
+  "/estado – ¿está Lumi encendida?";
 
 const PAGE = `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{NAME}} · Reservar cita</title>
