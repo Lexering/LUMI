@@ -330,6 +330,8 @@ def sync_once(force: bool = False) -> dict:
     if not cfg().get("on") and not tg_cloud:
         return {"ok": False, "msg": "Las reservas online están apagadas."}
     got = 0
+    if tg_cloud:
+        heartbeat()
     try:                                   # Lumi updated the page's code (or the keys): publish the new version
         wh = _worker_hash()
         if cfg().get("worker_hash") and cfg().get("worker_hash") != wh and _keys().get("cloudflare_workers_token"):
@@ -370,6 +372,20 @@ def sync_once(force: bool = False) -> dict:
         return {"ok": False, "msg": f"No pude sincronizar: {e}"}
 
 
+def heartbeat(force: bool = False):
+    """«The Mac is on»: written before anything else, so the cloud never answers Telegram while Lumi is here."""
+    if time.time() - _last.get("snap_t", 0) < 240 and not force:
+        return
+    try:
+        data = availability()
+    except Exception:
+        data = {}
+    try:
+        _cloud_sync(data, force=True, state=False)
+    except Exception as e:
+        print(f"[Lumi] Telegram en la nube: no pude avisar de que estoy encendida ({e})")
+
+
 def _snapshot(data: dict) -> dict:
     """What the cloud Lumi may know while the Mac is off. No phones, allergies or client files: only the agenda."""
     from actions import salon
@@ -392,17 +408,21 @@ def _snapshot(data: dict) -> dict:
             "services": data.get("services", []), "slots": data.get("slots", {}), "texts": texts}
 
 
-def _cloud_sync(data: dict, force: bool = False):
+def _cloud_sync(data: dict, force: bool = False, state: bool = True):
     """Every 5 min (or when something changes) Lumi tells the cloud copy «I'm on» and what the agenda looks like.
     When the Mac comes back after the cloud has been answering, Lumi says so and reads the notes left for it."""
-    snap = _snapshot(data)
+    try:
+        snap = _snapshot(data)
+    except Exception as e:                       # even if something fails, the cloud must know the Mac is on
+        print(f"[Lumi] Telegram en la nube: resumen incompleto ({e})")
+        snap = {"appts": [], "services": data.get("services", []), "slots": data.get("slots", {}), "texts": {}}
     h = hashlib.sha1(json.dumps(snap, sort_keys=True, default=str).encode()).hexdigest()
     dt = time.time() - _last.get("snap_t", 0)
     # every 5 min (sooner if the agenda changed, but never more than every 2 min: Cloudflare's free plan allows 1000 writes/day)
     if force or dt > 300 or (h != _last.get("snap_hash") and dt > 120):
         _kv("PUT", "tg_snap", json.dumps({**snap, "ts": int(time.time() * 1000)}, ensure_ascii=False))
         _last.update(snap_hash=h, snap_t=time.time())
-    if time.time() - _last.get("state_t", 0) < 120 and not force:
+    if not state or (time.time() - _last.get("state_t", 0) < 120 and not force):
         return
     _last["state_t"] = time.time()
     raw = _kv("GET", "tg_state")

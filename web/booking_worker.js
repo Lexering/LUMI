@@ -119,7 +119,8 @@ async function say(env, text) {
 async function cloudTelegram(env) {
   if (!env.TG_TOKEN || !env.TG_CHAT) return;
   const snap = await env.BOOK.get("tg_snap", "json");
-  if (snap && Date.now() - (snap.ts || 0) < MAC_SILENT_MS) return;          // the Mac is on: it answers
+  // No data from the Mac yet, or it reported in the last ~10 min → the Mac answers; never read its messages
+  if (!snap || Date.now() - (snap.ts || 0) < MAC_SILENT_MS) return;
   const st = (await env.BOOK.get("tg_state", "json")) || {};
   const r = await tg(env, "getUpdates", { offset: st.offset || undefined, timeout: 0, limit: 20, allowed_updates: ["message"] });
   if (!r.ok) return;                                                        // 409 = the Mac is reading: leave it

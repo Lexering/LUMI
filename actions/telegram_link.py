@@ -196,6 +196,13 @@ class Link:
                     # The same bot is being read by Lumi on another PC. The "primary" PC keeps it;
                     # a "secondary" PC steps back and only takes over while the other one is off.
                     secondary = (_cfg().get("role") or "primary").lower() == "secondary"
+                    if not secondary:                # maybe the cloud copy thinks the Mac is off: tell it right now
+                        try:
+                            from actions import web_booking
+                            if web_booking.status().get("tg_cloud"):
+                                threading.Thread(target=web_booking.heartbeat, args=(True,), daemon=True).start()
+                        except Exception:
+                            pass
                     if time.time() - getattr(self, "_conflict_logged", 0) > 3600:
                         self._conflict_logged = time.time()
                         print("[Lumi] TELEGRAM: the bot is also open on another PC"
