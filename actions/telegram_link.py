@@ -127,17 +127,34 @@ def send_document(path, caption: str = "") -> bool:
 _pending_until = 0.0
 
 
+_replied_at = 0.0
+_asked_at = 0.0
+
+
 def expect_reply():
-    global _pending_until
+    global _pending_until, _asked_at
     _pending_until = time.time() + REPLY_WINDOW_S
+    _asked_at = time.time()
+    threading.Thread(target=_watch_reply, args=(_asked_at,), daemon=True).start()
 
 
 def on_alberto_text(text: str):
-    """main.py llama a esto cada vez que Lumi termina de hablar."""
-    global _pending_until
+    """main.py llama a esto cada vez que Lumi termina de hablar.
+    Lumi often answers in two parts («un momento…» → does the task → the real answer): send both.
+    After the first part, keep listening only 25 s more so normal salon talk isn't sent to the phone."""
+    global _pending_until, _replied_at
     if text and time.time() < _pending_until:
-        _pending_until = 0.0
+        _replied_at = time.time()
+        _pending_until = min(_pending_until, time.time() + 25)
         send("🤖 " + text)
+
+
+def _watch_reply(asked: float):
+    """If Lumi stays silent, say so instead of leaving the message unanswered."""
+    time.sleep(45)
+    if _asked_at == asked and _replied_at < asked:
+        send("⏳ He recibido su mensaje, pero no me ha salido la respuesta (puede que esté reconectando con Google). "
+             "Si ve que no lo he hecho, repítamelo en un minuto o use los comandos: /hoy, /manana, /semana, /huecos.")
 
 
 # ═══════════════════════════ ESCUCHA ═══════════════════════════

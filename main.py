@@ -1774,8 +1774,11 @@ class JarvisLive:
 
     def _on_text_command(self, text: str):
         if not self._loop or not self.session:
+            print("[Lumi] Mensaje escrito recibido, pero no hay conexión con Gemini ahora mismo")
             return
-        self._allow_until = time.monotonic() + 20
+        # a written message is always from someone allowed (Telegram/app): never hide its answer behind the voice filter,
+        # even if the answer comes after a slow tool (booking, reports…)
+        self._allow_until = time.monotonic() + 90
         asyncio.run_coroutine_threadsafe(
             self.session.send_client_content(
                 turns={"parts": [{"text": text}]},
