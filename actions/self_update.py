@@ -59,13 +59,18 @@ def remote_version(c: dict | None = None) -> int | None:
     c = c or _cfg()
     urls = [f"https://api.github.com/repos/{c['repo']}/contents/version.txt?ref={c['branch']}"]
     if not c.get("token"):
-        urls.insert(0, f"https://raw.githubusercontent.com/{c['repo']}/{c['branch']}/version.txt")
-    for u in urls:
+        # «?t=…» skips GitHub's cache (raw files can lag ~5 min behind a new version)
+        urls.insert(0, f"https://raw.githubusercontent.com/{c['repo']}/{c['branch']}/version.txt?t={int(time.time())}")
+    best = None
+    for u in urls:                     # ask both and keep the newest number (one of them may be cached)
         try:
-            return int(_get(u, c.get("token", "")).decode().strip())
+            v = int(_get(u, c.get("token", "")).decode().strip())
+            best = v if best is None else max(best, v)
+            if v > local_version():
+                return v
         except Exception as e:
             _state["last"] = f"no pude mirar GitHub: {e}"
-    return None
+    return best
 
 
 def _copy_tree(src: Path, dst: Path) -> int:
