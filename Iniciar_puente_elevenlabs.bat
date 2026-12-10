@@ -5,6 +5,10 @@ title Puente ElevenLabs - Lumi
 echo Arrancando el puente ElevenLabs ^<-^> Lumi...
 echo Recuerda: Lumi tiene que estar arrancado.
 echo.
-python actions\elevenlabs_bridge.py
+if exist "..\python\python.exe" (
+  "..\python\python.exe" actions\elevenlabs_bridge.py
+) else (
+  python actions\elevenlabs_bridge.py
+)
 echo.
 pause
