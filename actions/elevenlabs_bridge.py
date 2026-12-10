@@ -22,10 +22,12 @@ Uso:
   3. Copia el token que muestra la consola en la herramienta webhook de
      ElevenLabs como cabecera secreta Authorization: Bearer <token>.
 
-Endpoint:
-  POST /ask     {"message": "qué tengo hoy en la agenda"}
-                -> {"ok": true, "response": "..."}
-  GET  /health  -> {"ok": true, "lumi_online": true}
+Endpoints:
+  POST /ask          {"message": "qué tengo hoy en la agenda"}
+                     -> {"ok": true, "response": "..."}
+  POST /voice-audio  audio grabado -> {"transcript": "...", "response": "..."}
+  GET  /voice        página móvil gratuita de Lumi (pide el token una vez)
+  GET  /health       -> {"ok": true, "lumi_online": true}
 """
 
 from __future__ import annotations
@@ -59,6 +61,7 @@ HISTORY_DIR = BASE_DIR / "memory" / "history"
 HOST = os.environ.get("LUMI_BRIDGE_HOST", "127.0.0.1")
 PORT = int(os.environ.get("LUMI_BRIDGE_PORT", "5059"))
 MAX_BODY = 16 * 1024
+MAX_AUDIO = 8 * 1024 * 1024
 MAX_MESSAGE = 4000
 DEFAULT_TIMEOUT = 100          # ElevenLabs permite hasta 120 s por herramienta
 _lock = threading.Lock()       # una petición cada vez: Lumi tiene una sola sesión
@@ -99,10 +102,13 @@ def _mobile_base() -> tuple[str, str]:
     return f"{scheme}://127.0.0.1:{port}", str(cfg.get("pin") or "")
 
 
-def _mobile_request(path: str, pin: str, body: bytes | None = None, timeout: float = 10) -> bytes:
+def _mobile_request(path: str, pin: str, body: bytes | None = None, timeout: float = 10,
+                    content_type: str | None = None) -> bytes:
     base, _ = _mobile_base()
     url = f"{base}{path}?pin={urllib.parse.quote(pin)}"
-    req = urllib.request.Request(url, data=body, method="POST" if body is not None else "GET")
+    headers = {"Content-Type": content_type} if content_type else {}
+    req = urllib.request.Request(url, data=body, headers=headers,
+                                 method="POST" if body is not None else "GET")
     ctx = None
     if base.startswith("https://"):
         # Certificado autofirmado de Lumi en localhost: no se puede verificar,
@@ -145,17 +151,32 @@ def _wait_response(before: dict[str, int], timeout: float) -> str:
     return ""
 
 
-def ask_lumi(message: str, timeout: float = DEFAULT_TIMEOUT) -> str:
+def ask_lumi(message: str, timeout: float = DEFAULT_TIMEOUT, source: str = "ElevenLabs") -> str:
     _, pin = _mobile_base()
     if not pin:
         raise RuntimeError("Falta el PIN del panel móvil (config/mobile.json). Arranca Lumi una vez.")
     before = _history_counts()
     prompt = (
-        "[Mensaje de voz desde ElevenLabs en el móvil. "
+        f"[Mensaje de voz desde {source} en el móvil. "
         "Responde breve y claro, pensado para ser leído en voz alta] " + message
     )
     _mobile_request("/api/cmd", pin, body=prompt.encode("utf-8"))
     return _wait_response(before, timeout)
+
+
+def ask_lumi_audio(audio: bytes, mime: str, timeout: float = DEFAULT_TIMEOUT) -> tuple[str, str]:
+    """Envía el audio al panel de Lumi: lo transcribe, se lo pasa y espera respuesta."""
+    _, pin = _mobile_base()
+    if not pin:
+        raise RuntimeError("Falta el PIN del panel móvil (config/mobile.json). Arranca Lumi una vez.")
+    before = _history_counts()
+    transcript = _mobile_request(
+        "/api/audio", pin, body=audio, timeout=60,
+        content_type=mime or "audio/webm",
+    ).decode("utf-8", "ignore").strip()
+    if not transcript:
+        return "", ""
+    return transcript, _wait_response(before, timeout)
 
 
 def lumi_online() -> bool:
@@ -188,8 +209,27 @@ class _Handler(BaseHTTPRequestHandler):
             given = self.headers.get("X-Lumi-Token", "").strip()
         return bool(given) and secrets.compare_digest(given, _token())
 
+    def _send_html(self, html: str):
+        body = html.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'")
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self):
-        if self.path.split("?")[0] != "/health":
+        route = self.path.split("?")[0]
+        if route in ("/", "/voice"):
+            try:
+                from lumi_voice_page import VOICE_PAGE
+            except ImportError:
+                from actions.lumi_voice_page import VOICE_PAGE
+            self._send_html(VOICE_PAGE)
+            return
+        if route != "/health":
             self._send_json({"ok": False, "error": "not found"}, 404)
             return
         if not self._authorized():
@@ -198,7 +238,8 @@ class _Handler(BaseHTTPRequestHandler):
         self._send_json({"ok": True, "lumi_online": lumi_online()})
 
     def do_POST(self):
-        if self.path.split("?")[0] != "/ask":
+        route = self.path.split("?")[0]
+        if route not in ("/ask", "/voice-audio"):
             self._send_json({"ok": False, "error": "not found"}, 404)
             return
         if not self._authorized():
@@ -208,8 +249,12 @@ class _Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = 0
-        if length <= 0 or length > MAX_BODY:
+        limit = MAX_AUDIO if route == "/voice-audio" else MAX_BODY
+        if length <= 0 or length > limit:
             self._send_json({"ok": False, "error": "bad body"}, 400)
+            return
+        if route == "/voice-audio":
+            self._handle_voice_audio(length)
             return
         try:
             data = json.loads(self.rfile.read(length).decode("utf-8"))
@@ -236,9 +281,10 @@ class _Handler(BaseHTTPRequestHandler):
                 409,
             )
             return
+        source = "Lumi Voice gratis" if data.get("source") == "free_voice" else "ElevenLabs"
         try:
-            print(f"[Puente] ElevenLabs -> Lumi ({len(message)} caracteres)")
-            response = ask_lumi(message, timeout=timeout)
+            print(f"[Puente] {source} -> Lumi ({len(message)} caracteres)")
+            response = ask_lumi(message, timeout=timeout, source=source)
         except urllib.error.URLError:
             self._send_json(
                 {"ok": False, "error": "No pude conectar con Lumi. ¿Está arrancado en el ordenador?"},
@@ -257,15 +303,55 @@ class _Handler(BaseHTTPRequestHandler):
                 504,
             )
             return
-        print(f"[Puente] Lumi -> ElevenLabs ({len(response)} caracteres)")
+        print(f"[Puente] Lumi -> {source} ({len(response)} caracteres)")
         self._send_json({"ok": True, "response": response, "result": response})
+
+
+
+    def _handle_voice_audio(self, length: int):
+        audio = self.rfile.read(length)
+        mime = (self.headers.get("Content-Type") or "audio/webm").split(";")[0].strip()
+        if not _lock.acquire(blocking=False):
+            self._send_json(
+                {"ok": False, "error": "Lumi está ocupado con otra petición. Inténtalo en unos segundos."},
+                409,
+            )
+            return
+        try:
+            print(f"[Puente] Lumi Voice gratis -> Lumi (audio {len(audio)} bytes)")
+            transcript, response = ask_lumi_audio(audio, mime)
+        except urllib.error.URLError:
+            self._send_json(
+                {"ok": False, "error": "No pude conectar con Lumi. ¿Está arrancado en el ordenador?"},
+                502,
+            )
+            return
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)}, 502)
+            return
+        finally:
+            _lock.release()
+        if not transcript:
+            self._send_json({"ok": False, "error": "No pude transcribir el audio. Inténtalo otra vez."}, 422)
+            return
+        if not response:
+            self._send_json(
+                {"ok": False, "error": "Lumi no respondió a tiempo. Puede seguir trabajando en la tarea.",
+                 "transcript": transcript},
+                504,
+            )
+            return
+        print(f"[Puente] Lumi -> Lumi Voice gratis ({len(response)} caracteres)")
+        self._send_json({"ok": True, "transcript": transcript,
+                         "response": response, "result": response})
 
 
 def main():
     token = _token()
     server = ThreadingHTTPServer((HOST, PORT), _Handler)
     print("=" * 64)
-    print(f"Puente ElevenLabs <-> Lumi en http://{HOST}:{PORT}")
+    print(f"Puente Lumi Voice/ElevenLabs <-> Lumi en http://{HOST}:{PORT}")
+    print(f"Lumi Voice gratis: http://{HOST}:{PORT}/voice")
     print(f"Lumi en línea: {'sí' if lumi_online() else 'no (arranca Lumi)'}")
     print()
     print("Token para la herramienta webhook de ElevenLabs")
