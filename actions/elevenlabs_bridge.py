@@ -216,7 +216,11 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception:
             self._send_json({"ok": False, "error": "invalid json"}, 400)
             return
-        message = str(data.get("message") or data.get("text") or "").strip()[:MAX_MESSAGE]
+        params = data.get("parameters") if isinstance(data.get("parameters"), dict) else {}
+        message = str(
+            data.get("message") or data.get("text")
+            or params.get("message") or params.get("text") or ""
+        ).strip()[:MAX_MESSAGE]
         if not message:
             self._send_json({"ok": False, "error": "empty message"}, 400)
             return
@@ -254,7 +258,7 @@ class _Handler(BaseHTTPRequestHandler):
             )
             return
         print(f"[Puente] Lumi -> ElevenLabs ({len(response)} caracteres)")
-        self._send_json({"ok": True, "response": response})
+        self._send_json({"ok": True, "response": response, "result": response})
 
 
 def main():
