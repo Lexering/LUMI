@@ -108,7 +108,8 @@ def _mobile_base() -> tuple[str, str]:
 def _mobile_request(path: str, pin: str, body: bytes | None = None, timeout: float = 10,
                     content_type: str | None = None) -> bytes:
     base, _ = _mobile_base()
-    url = f"{base}{path}?pin={urllib.parse.quote(pin)}"
+    sep = "&" if "?" in path else "?"
+    url = f"{base}{path}{sep}pin={urllib.parse.quote(pin)}"
     headers = {"Content-Type": content_type} if content_type else {}
     req = urllib.request.Request(url, data=body, headers=headers,
                                  method="POST" if body is not None else "GET")
@@ -291,7 +292,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         route = self.path.split("?")[0]
-        if route not in ("/ask", "/ask-async", "/voice-audio"):
+        if route not in ("/ask", "/ask-async", "/voice-audio", "/voice-tts"):
             self._send_json({"ok": False, "error": "not found"}, 404)
             return
         if not self._authorized():
@@ -310,6 +311,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if route == "/ask-async":
             self._handle_ask_async(length)
+            return
+        if route == "/voice-tts":
+            self._handle_voice_tts(length)
             return
         try:
             data = json.loads(self.rfile.read(length).decode("utf-8"))
@@ -383,6 +387,38 @@ class _Handler(BaseHTTPRequestHandler):
         job_id = _new_job("text", message)
         print(f"[Puente] Lumi Voice gratis -> Lumi ({len(message)} caracteres, trabajo {job_id[:8]})")
         self._send_json({"ok": True, "job_id": job_id, "status": "queued"}, 202)
+
+
+
+    def _handle_voice_tts(self, length: int):
+        try:
+            data = json.loads(self.rfile.read(length).decode("utf-8"))
+        except Exception:
+            self._send_json({"ok": False, "error": "invalid json"}, 400)
+            return
+        text = str(data.get("text") or "").strip()[:2000]
+        if not text:
+            self._send_json({"ok": False, "error": "empty text"}, 400)
+            return
+        _, pin = _mobile_base()
+        if not pin:
+            self._send_json({"ok": False, "error": "Falta el PIN del panel móvil."}, 502)
+            return
+        try:
+            audio = _mobile_request(
+                "/api/tts?text=" + urllib.parse.quote(text), pin, timeout=60)
+        except Exception:
+            audio = b""
+        if not audio:
+            self.send_response(204)
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "audio/wav")
+        self.send_header("Content-Length", str(len(audio)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(audio)
 
 
 def main():
