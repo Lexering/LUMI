@@ -77,17 +77,39 @@ async function ask(path,options){
   const r=await fetch(path,{...options,headers:{...(options.headers||{}),Authorization:"Bearer "+token}});
   let data={}; try{data=await r.json()}catch(e){}
   if(r.status===401){ token=""; localStorage.removeItem("lumi_bridge_token"); showApp();
+(async()=>{ const pending=localStorage.getItem("lumi_pending_job");
+  if(token&&pending&&!busy){busy=true;status("Recuperando la respuesta de Lumi…");
+    try{await pollJob(pending,false);}catch(e){add(e.message,"lumi");status("Algo falló");}
+    busy=false;} })();
     throw new Error("Token no válido. Pégalo otra vez."); }
   if(!r.ok) throw new Error(data.error||("Error "+r.status));
   return data;
 }
+async function pollJob(jobId,shownTranscript){
+  localStorage.setItem("lumi_pending_job",jobId);
+  for(let i=0;i<90;i++){
+    const data=await ask("/job/"+jobId,{method:"GET"});
+    if(data.transcript&&!shownTranscript){add(data.transcript,"user");shownTranscript=true;}
+    if(data.status==="done"){
+      localStorage.removeItem("lumi_pending_job");
+      add(data.response,"lumi"); speak(data.response); status("Pulsa el micrófono y habla"); return;
+    }
+    if(data.status==="error"){
+      localStorage.removeItem("lumi_pending_job");
+      throw new Error(data.error||"Lumi no pudo responder");
+    }
+    status(data.status==="queued"?"Lumi está con otra petición…":"Lumi está pensando…");
+    await new Promise(r=>setTimeout(r,2000));
+  }
+  throw new Error("Lumi tarda demasiado. Vuelve a abrir esta página en un momento.");
+}
 async function sendText(){
   const text=$("text").value.trim(); if(!text||busy) return;
-  busy=true; add(text,"user"); $("text").value=""; status("Lumi está pensando…");
+  busy=true; add(text,"user"); $("text").value=""; status("Enviando a Lumi…");
   try{
-    const data=await ask("/ask",{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({message:text,source:"free_voice"})});
-    add(data.response,"lumi"); speak(data.response); status("Pulsa el micrófono y habla");
+    const data=await ask("/ask-async",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({message:text})});
+    await pollJob(data.job_id,true);
   }catch(e){ add(e.message,"lumi"); status("Algo falló"); }
   busy=false;
 }
@@ -96,8 +118,7 @@ async function sendAudio(blob){
   try{
     const data=await ask("/voice-audio",{method:"POST",
       headers:{"Content-Type":blob.type||"audio/webm"},body:blob});
-    if(data.transcript) add(data.transcript,"user");
-    add(data.response,"lumi"); speak(data.response); status("Pulsa el micrófono y habla");
+    await pollJob(data.job_id,false);
   }catch(e){ add(e.message,"lumi"); status("Algo falló"); }
   busy=false;
 }
@@ -122,13 +143,25 @@ async function toggleMic(){
   }catch(e){ status("Permite el micrófono para hablar con Lumi."); }
 }
 $("saveToken").onclick=()=>{ token=$("token").value.trim();
-  if(token){localStorage.setItem("lumi_bridge_token",token);$("token").value="";showApp();status("Pulsa el micrófono y habla");} };
-$("forget").onclick=()=>{token="";localStorage.removeItem("lumi_bridge_token");showApp();};
+  if(token){localStorage.setItem("lumi_bridge_token",token);$("token").value="";showApp();
+(async()=>{ const pending=localStorage.getItem("lumi_pending_job");
+  if(token&&pending&&!busy){busy=true;status("Recuperando la respuesta de Lumi…");
+    try{await pollJob(pending,false);}catch(e){add(e.message,"lumi");status("Algo falló");}
+    busy=false;} })();status("Pulsa el micrófono y habla");} };
+$("forget").onclick=()=>{token="";localStorage.removeItem("lumi_bridge_token");showApp();
+(async()=>{ const pending=localStorage.getItem("lumi_pending_job");
+  if(token&&pending&&!busy){busy=true;status("Recuperando la respuesta de Lumi…");
+    try{await pollJob(pending,false);}catch(e){add(e.message,"lumi");status("Algo falló");}
+    busy=false;} })();};
 $("send").onclick=sendText;
 $("text").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();sendText();}});
 $("mic").onclick=toggleMic;
 $("stopVoice").onclick=()=>{if("speechSynthesis" in window)speechSynthesis.cancel();};
 if("speechSynthesis" in window){speechSynthesis.getVoices();speechSynthesis.onvoiceschanged=()=>speechSynthesis.getVoices();}
 showApp();
+(async()=>{ const pending=localStorage.getItem("lumi_pending_job");
+  if(token&&pending&&!busy){busy=true;status("Recuperando la respuesta de Lumi…");
+    try{await pollJob(pending,false);}catch(e){add(e.message,"lumi");status("Algo falló");}
+    busy=false;} })();
 </script></body></html>
 """

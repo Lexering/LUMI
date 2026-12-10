@@ -35,6 +35,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import uuid
 import ssl
 import sys
 import threading
@@ -65,6 +66,8 @@ MAX_AUDIO = 8 * 1024 * 1024
 MAX_MESSAGE = 4000
 DEFAULT_TIMEOUT = 100          # ElevenLabs permite hasta 120 s por herramienta
 _lock = threading.Lock()       # una petición cada vez: Lumi tiene una sola sesión
+_jobs: dict[str, dict] = {}
+_jobs_lock = threading.Lock()
 
 
 def _load_json(path: Path) -> dict:
@@ -179,6 +182,43 @@ def ask_lumi_audio(audio: bytes, mime: str, timeout: float = DEFAULT_TIMEOUT) ->
     return transcript, _wait_response(before, timeout)
 
 
+
+def _new_job(kind: str, payload, mime: str = "") -> str:
+    job_id = uuid.uuid4().hex
+    with _jobs_lock:
+        # Limpia trabajos viejos para no acumular memoria.
+        cutoff = time.time() - 900
+        for old in [k for k, v in _jobs.items() if v.get("created", 0) < cutoff]:
+            _jobs.pop(old, None)
+        _jobs[job_id] = {"status": "queued", "created": time.time(),
+                         "transcript": "", "response": "", "error": ""}
+
+    def run():
+        with _lock:
+            with _jobs_lock:
+                if job_id in _jobs:
+                    _jobs[job_id]["status"] = "working"
+            try:
+                if kind == "audio":
+                    transcript, response = ask_lumi_audio(payload, mime)
+                    if not transcript:
+                        raise RuntimeError("No pude transcribir el audio. Inténtalo otra vez.")
+                else:
+                    transcript, response = payload, ask_lumi(
+                        payload, source="Lumi Voice gratis")
+                if not response:
+                    raise RuntimeError("Lumi no respondió a tiempo. Puede seguir trabajando en la tarea.")
+                result = {"status": "done", "transcript": transcript, "response": response}
+            except Exception as e:
+                result = {"status": "error", "error": str(e)}
+            with _jobs_lock:
+                if job_id in _jobs:
+                    _jobs[job_id].update(result)
+
+    threading.Thread(target=run, daemon=True).start()
+    return job_id
+
+
 def lumi_online() -> bool:
     try:
         _, pin = _mobile_base()
@@ -229,6 +269,18 @@ class _Handler(BaseHTTPRequestHandler):
                 from actions.lumi_voice_page import VOICE_PAGE
             self._send_html(VOICE_PAGE)
             return
+        if route.startswith("/job/"):
+            if not self._authorized():
+                self._send_json({"ok": False, "error": "unauthorized"}, 401)
+                return
+            job_id = route.rsplit("/", 1)[-1]
+            with _jobs_lock:
+                job = dict(_jobs.get(job_id) or {})
+            if not job:
+                self._send_json({"ok": False, "error": "job not found"}, 404)
+                return
+            self._send_json({"ok": True, **job})
+            return
         if route != "/health":
             self._send_json({"ok": False, "error": "not found"}, 404)
             return
@@ -239,7 +291,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         route = self.path.split("?")[0]
-        if route not in ("/ask", "/voice-audio"):
+        if route not in ("/ask", "/ask-async", "/voice-audio"):
             self._send_json({"ok": False, "error": "not found"}, 404)
             return
         if not self._authorized():
@@ -255,6 +307,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if route == "/voice-audio":
             self._handle_voice_audio(length)
+            return
+        if route == "/ask-async":
+            self._handle_ask_async(length)
             return
         try:
             data = json.loads(self.rfile.read(length).decode("utf-8"))
@@ -311,39 +366,23 @@ class _Handler(BaseHTTPRequestHandler):
     def _handle_voice_audio(self, length: int):
         audio = self.rfile.read(length)
         mime = (self.headers.get("Content-Type") or "audio/webm").split(";")[0].strip()
-        if not _lock.acquire(blocking=False):
-            self._send_json(
-                {"ok": False, "error": "Lumi está ocupado con otra petición. Inténtalo en unos segundos."},
-                409,
-            )
-            return
+        job_id = _new_job("audio", audio, mime)
+        print(f"[Puente] Lumi Voice gratis -> Lumi (audio {len(audio)} bytes, trabajo {job_id[:8]})")
+        self._send_json({"ok": True, "job_id": job_id, "status": "queued"}, 202)
+
+    def _handle_ask_async(self, length: int):
         try:
-            print(f"[Puente] Lumi Voice gratis -> Lumi (audio {len(audio)} bytes)")
-            transcript, response = ask_lumi_audio(audio, mime)
-        except urllib.error.URLError:
-            self._send_json(
-                {"ok": False, "error": "No pude conectar con Lumi. ¿Está arrancado en el ordenador?"},
-                502,
-            )
+            data = json.loads(self.rfile.read(length).decode("utf-8"))
+        except Exception:
+            self._send_json({"ok": False, "error": "invalid json"}, 400)
             return
-        except Exception as e:
-            self._send_json({"ok": False, "error": str(e)}, 502)
+        message = str(data.get("message") or data.get("text") or "").strip()[:MAX_MESSAGE]
+        if not message:
+            self._send_json({"ok": False, "error": "empty message"}, 400)
             return
-        finally:
-            _lock.release()
-        if not transcript:
-            self._send_json({"ok": False, "error": "No pude transcribir el audio. Inténtalo otra vez."}, 422)
-            return
-        if not response:
-            self._send_json(
-                {"ok": False, "error": "Lumi no respondió a tiempo. Puede seguir trabajando en la tarea.",
-                 "transcript": transcript},
-                504,
-            )
-            return
-        print(f"[Puente] Lumi -> Lumi Voice gratis ({len(response)} caracteres)")
-        self._send_json({"ok": True, "transcript": transcript,
-                         "response": response, "result": response})
+        job_id = _new_job("text", message)
+        print(f"[Puente] Lumi Voice gratis -> Lumi ({len(message)} caracteres, trabajo {job_id[:8]})")
+        self._send_json({"ok": True, "job_id": job_id, "status": "queued"}, 202)
 
 
 def main():
