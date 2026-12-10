@@ -12,8 +12,17 @@ Ordenador ───────────────────────�
 ## 1. Arranca el puente
 
 1. Arranca Lumi como siempre.
-2. Doble clic en `Iniciar_puente_elevenlabs.bat`
-   (o `python actions/elevenlabs_bridge.py`).
+2. Windows: doble clic en `Iniciar_puente_elevenlabs.bat`.
+   Mac: la app vive en `~/Library/Application Support/Lumi/app`; abre
+   Terminal y ejecuta:
+
+   ```bash
+   cd "$HOME/Library/Application Support/Lumi/app" && "$HOME/Library/Application Support/Lumi/venv/bin/python" actions/elevenlabs_bridge.py
+   ```
+
+   También hay un `Iniciar_puente_elevenlabs.command`; si macOS no lo
+   ejecuta al hacer doble clic, dale permiso una vez con
+   `chmod +x Iniciar_puente_elevenlabs.command`.
 3. La consola muestra un **token**. Guárdalo: lo necesitas en el paso 3.
    Se guarda en `config/elevenlabs_bridge.json`, que está en `.gitignore`
    y nunca sube a GitHub.
