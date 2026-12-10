@@ -11,9 +11,11 @@ Interfaz móvil de llamada para hablar con Lumi sin ElevenLabs.
 4. El puente y el túnel quedan como servicios de macOS:
    arrancan al iniciar sesión, se reinician si se caen y no necesitan Terminal.
 
-La dirección actual del túnel temporal se guarda en
-`config/lumi_voice_url.txt`. Para una dirección que nunca cambie hace falta
-un dominio propio en Cloudflare o una ruta estable equivalente.
+Si Tailscale está instalado e iniciado en el Mac, el instalador activa
+Tailscale Funnel y Lumi Voice queda en una dirección estable
+`https://<mac>.<tailnet>.ts.net/voice`, guardada en
+`config/lumi_voice_url.txt`. Sin Tailscale usa el túnel temporal de
+Cloudflare, cuya dirección puede cambiar.
 
 ## Sincronización
 
