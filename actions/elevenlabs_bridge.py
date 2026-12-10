@@ -35,6 +35,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import subprocess
 import uuid
 import ssl
 import sys
@@ -155,10 +156,37 @@ def _wait_response(before: dict[str, int], timeout: float) -> str:
     return ""
 
 
+
+def ensure_lumi(timeout: float = 60) -> bool:
+    """Si Lumi está cerrada pero el Mac encendido, la arranca y espera."""
+    if lumi_online():
+        return True
+    bundle = BASE_DIR.parent / "Lumi.app"
+    try:
+        if sys.platform == "darwin" and bundle.exists():
+            print("[Puente] Lumi está cerrada: la arranco en el Mac")
+            subprocess.Popen(["open", "-g", "-j", str(bundle)],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        elif sys.platform == "darwin":
+            subprocess.Popen([sys.executable, str(BASE_DIR / "lumi_guardian.pyw")],
+                             cwd=str(BASE_DIR), stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+    except Exception as e:
+        print(f"[Puente] No pude arrancar Lumi: {e}")
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if lumi_online():
+            return True
+        time.sleep(2)
+    return lumi_online()
+
+
 def ask_lumi(message: str, timeout: float = DEFAULT_TIMEOUT, source: str = "ElevenLabs") -> str:
     _, pin = _mobile_base()
     if not pin:
         raise RuntimeError("Falta el PIN del panel móvil (config/mobile.json). Arranca Lumi una vez.")
+    if not ensure_lumi():
+        raise RuntimeError("Lumi no arrancó en el Mac. Revisa que el Mac esté encendido y despierto.")
     before = _history_counts()
     prompt = (
         f"[Mensaje de voz desde {source} en el móvil. "
@@ -173,6 +201,8 @@ def ask_lumi_audio(audio: bytes, mime: str, timeout: float = DEFAULT_TIMEOUT) ->
     _, pin = _mobile_base()
     if not pin:
         raise RuntimeError("Falta el PIN del panel móvil (config/mobile.json). Arranca Lumi una vez.")
+    if not ensure_lumi():
+        raise RuntimeError("Lumi no arrancó en el Mac. Revisa que el Mac esté encendido y despierto.")
     before = _history_counts()
     transcript = _mobile_request(
         "/api/audio", pin, body=audio, timeout=60,
