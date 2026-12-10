@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import plistlib
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -48,12 +49,15 @@ def install() -> None:
         raise SystemExit("Este instalador es solo para Mac.")
     if not PYTHON.exists():
         raise SystemExit(f"No encuentro el Python de Lumi en {PYTHON}")
-    if not (Path.home() / "bin" / "cloudflared").exists():
-        raise SystemExit("Falta ~/bin/cloudflared. Instálalo antes de seguir.")
+    tailscale = Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale")
+    use_tailscale = tailscale.exists()
+    if not use_tailscale and not (Path.home() / "bin" / "cloudflared").exists():
+        raise SystemExit("Instala Tailscale o cloudflared antes de seguir.")
     AGENTS.mkdir(parents=True, exist_ok=True)
     LOGS.mkdir(parents=True, exist_ok=True)
     uid = os.getuid()
-    for label, script, log_name in SERVICES:
+    services = SERVICES[:1] if use_tailscale else SERVICES
+    for label, script, log_name in services:
         path = AGENTS / f"{label}.plist"
         with path.open("wb") as f:
             plistlib.dump(_plist(label, script, log_name), f)
@@ -61,9 +65,26 @@ def install() -> None:
         _launchctl("bootstrap", f"gui/{uid}", str(path))
         _launchctl("kickstart", "-k", f"gui/{uid}/{label}")
         print(f"✓ {label} instalado y arrancado")
+    if use_tailscale:
+        # Dirección estable https://<mac>.<tailnet>.ts.net/voice
+        _launchctl("bootout", f"gui/{uid}/com.lumi.voice.tunnel")
+        result = subprocess.run(
+            [str(tailscale), "funnel", "--bg", "5059"],
+            capture_output=True, text=True, timeout=120)
+        output = (result.stdout or "") + (result.stderr or "")
+        print(output.strip())
+        match = re.search(r"https://[a-z0-9.-]+\.ts\.net", output)
+        if match:
+            url = match.group(0) + "/voice"
+            (BASE_DIR / "config").mkdir(parents=True, exist_ok=True)
+            (BASE_DIR / "config" / "lumi_voice_url.txt").write_text(
+                url + "\n", encoding="utf-8")
+            print(f"Dirección estable de Lumi Voice: {url}")
+        else:
+            print("Tailscale Funnel aún no está activado: sigue el enlace que "
+                  "muestre Tailscale y vuelve a ejecutar este instalador.")
     print()
     print("Lumi Voice ya funciona en segundo plano y arrancará sola al iniciar sesión.")
-    print("La dirección actual se guarda en config/lumi_voice_url.txt")
     print("Ya no necesitas dejar Terminal abierta.")
 
 
