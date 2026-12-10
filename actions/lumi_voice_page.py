@@ -65,7 +65,22 @@ function showApp(){ $("setup").classList.toggle("hidden",!!token); $("app").clas
 function status(t){ $("status").textContent=t; }
 function add(text,who){ const d=document.createElement("div"); d.className="msg "+who; d.textContent=text;
   $("chat").appendChild(d); d.scrollIntoView({behavior:"smooth",block:"end"}); }
-function speak(text){
+let lumiAudio=null;
+async function speak(text){
+  try{
+    const r=await fetch("/voice-tts",{method:"POST",
+      headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},
+      body:JSON.stringify({text})});
+    if(r.ok&&r.status!==204){
+      const blob=await r.blob();
+      if(blob.size>1000){
+        if(lumiAudio) lumiAudio.pause();
+        lumiAudio=new Audio(URL.createObjectURL(blob));
+        await lumiAudio.play();
+        return;
+      }
+    }
+  }catch(e){}
   if(!("speechSynthesis" in window)) return;
   speechSynthesis.cancel();
   const u=new SpeechSynthesisUtterance(text); u.lang="es-ES"; u.rate=1;
@@ -156,7 +171,8 @@ $("forget").onclick=()=>{token="";localStorage.removeItem("lumi_bridge_token");s
 $("send").onclick=sendText;
 $("text").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();sendText();}});
 $("mic").onclick=toggleMic;
-$("stopVoice").onclick=()=>{if("speechSynthesis" in window)speechSynthesis.cancel();};
+$("stopVoice").onclick=()=>{if(lumiAudio)lumiAudio.pause();
+  if("speechSynthesis" in window)speechSynthesis.cancel();};
 if("speechSynthesis" in window){speechSynthesis.getVoices();speechSynthesis.onvoiceschanged=()=>speechSynthesis.getVoices();}
 showApp();
 (async()=>{ const pending=localStorage.getItem("lumi_pending_job");
